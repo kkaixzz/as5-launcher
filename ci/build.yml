@@ -1,1 +1,37 @@
-name: t
+# Move this file to .github/workflows/build.yml to switch the build on
+# (GitHub web: open this file > pencil/edit > change the file name box to .github/workflows/build.yml > Commit).
+name: Build PKG
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build eboot and package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ci/build.sh
+
+      - name: Upload .pkg artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NextGenLauncher-pkg
+          path: out/*.pkg
+          if-no-files-found: error
+
+      - name: Publish release v1.0.0
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view v1.0.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create v1.0.0 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Next-Gen Launcher v1.00" --notes-file ci/release_notes.md
+          gh release upload v1.0.0 out/*.pkg --repo "$GITHUB_REPOSITORY" --clobber

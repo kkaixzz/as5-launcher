@@ -1,0 +1,75 @@
+# Next-Gen Launcher - build rules
+# Layout follows the OpenOrbis PS4 Toolchain sample Makefiles (clang + ld.lld -> create-fself -> create-gp4 -> PkgTool.Core).
+
+TITLE      := Next-Gen Launcher
+VERSION    := 01.00
+TITLE_ID   := NGLN00001
+CONTENT_ID := IV0000-NGLN00001_00-NGLAUNCHER000000
+USE_SQLITE ?= 1
+
+# Libraries linked into the ELF.
+LIBS := -lc -lkernel -lc++ -lSceUserService -lSceVideoOut -lScePad -lSceSystemService
+
+TOOLCHAIN := $(OO_PS4_TOOLCHAIN)
+TOOLBIN   := $(TOOLCHAIN)/bin/linux
+INTDIR    := build/obj
+CC        := clang
+CXX       := clang++
+LD        := ld.lld
+
+CPPFILES := $(wildcard src/*.cpp)
+OBJS     := $(patsubst src/%.cpp,$(INTDIR)/%.o,$(CPPFILES))
+DEFS     :=
+ifeq ($(USE_SQLITE),1)
+OBJS     += $(INTDIR)/sqlite3.o
+DEFS     += -DNGL_USE_SQLITE=1
+endif
+
+CFLAGS   := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -c -O2 -isysroot $(TOOLCHAIN) -isystem $(TOOLCHAIN)/include -Ithird_party $(DEFS)
+CXXFLAGS := $(CFLAGS) -isystem $(TOOLCHAIN)/include/c++/v1 -std=c++17
+SQLITE_FLAGS := -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_WAL -DSQLITE_MAX_MMAP_SIZE=0 -DSQLITE_OMIT_SHARED_CACHE -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_OMIT_DEPRECATED -DSQLITE_TEMP_STORE=3 -w
+LDFLAGS  := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr -L$(TOOLCHAIN)/lib $(LIBS) $(TOOLCHAIN)/lib/crt1.o
+
+PKGFILES = eboot.bin sce_sys/param.sfo sce_sys/icon0.png $(wildcard sce_sys/pic1.png) $(wildcard sce_sys/about/right.sprx) $(wildcard sce_module/*.prx) $(wildcard assets/fonts/*)
+
+.PHONY: all clean clean-build
+
+all: $(CONTENT_ID).pkg
+
+$(CONTENT_ID).pkg: pkg.gp4
+	$(TOOLBIN)/PkgTool.Core pkg_build $< .
+
+pkg.gp4: eboot.bin sce_sys/param.sfo sce_sys/icon0.png
+	$(TOOLBIN)/create-gp4 -out $@ --content-id=$(CONTENT_ID) --files "$(PKGFILES)"
+
+sce_sys/param.sfo: Makefile
+	mkdir -p sce_sys
+	$(TOOLBIN)/PkgTool.Core sfo_new $@
+	$(TOOLBIN)/PkgTool.Core sfo_setentry $@ APP_TYPE --type Integer --maxsize 4 --value 1
+	$(TOOLBIN)/PkgTool.Core sfo_setentry $@ APP_VER --type Utf8 --maxsize 8 --value '$(VERSION)'
+	$(TOOLBIN)/PkgTool.Core sfo_setentry $@ ATTRIBUTE --type Integer --maxsize 4 --value 0
+	$(TOOLBIN)/PkgTool.Core sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value 'gd'
+	$(TOOLBIN)/PkgTool.Core sfo_setentry $@ CONTENT_ID --type Utf8 --maxsize 48 --value '$(CONTENT_ID)'
+	$(TOOLBIN)/PkgTool.Core sfo_setentry $@ DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0
+	$(TOOLBIN)/PkgTool.Core sfo_setentry $@ SYSTEM_VER --type Integer --maxsize 4 --value 0
+	$(TOOLBIN)/PkgTool.Core sfo_setentry $@ TITLE --type Utf8 --maxsize 128 --value '$(TITLE)'
+	$(TOOLBIN)/PkgTool.Core sfo_setentry $@ TITLE_ID --type Utf8 --maxsize 12 --value '$(TITLE_ID)'
+	$(TOOLBIN)/PkgTool.Core sfo_setentry $@ VERSION --type Utf8 --maxsize 8 --value '$(VERSION)'
+
+eboot.bin: $(OBJS)
+	$(LD) $(OBJS) -o build/eboot.elf $(LDFLAGS)
+	$(TOOLBIN)/create-fself -in=build/eboot.elf -out=build/eboot.oelf --eboot "eboot.bin" --paid 0x3800000000000011
+
+$(INTDIR)/%.o: src/%.cpp
+	@mkdir -p $(INTDIR)
+	$(CXX) $(CXXFLAGS) -o $@ $<
+
+$(INTDIR)/sqlite3.o: third_party/sqlite3.c
+	@mkdir -p $(INTDIR)
+	$(CC) $(CFLAGS) $(SQLITE_FLAGS) -o $@ $<
+
+clean-build:
+	rm -rf build eboot.bin pkg.gp4 *.pkg
+
+clean: clean-build
+	rm -f sce_sys/param.sfo

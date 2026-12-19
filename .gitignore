@@ -1,0 +1,12 @@
+build/
+out/
+third_party/
+eboot.bin
+pkg.gp4
+*.pkg
+sce_sys/param.sfo
+sce_sys/icon0.png
+sce_sys/pic1.png
+sce_sys/about/
+sce_module/
+assets/fonts/

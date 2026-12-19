@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# CI build script for Next-Gen Launcher (GitHub Actions, ubuntu-24.04).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+echo "::group::Install build packages"
+sudo apt-get update -y
+sudo apt-get install -y --no-install-recommends clang lld llvm make curl jq unzip file python3-pil fonts-dejavu-core
+clang --version
+ld.lld --version
+echo "::endgroup::"
+
+echo "::group::Download OpenOrbis PS4 Toolchain (latest release)"
+TCDIR="$HOME/oo-toolchain"
+rm -rf "$TCDIR"; mkdir -p "$TCDIR"
+API="https://api.github.com/repos/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest"
+if [ -n "${GH_TOKEN:-}" ]; then
+  curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$API" -o /tmp/oo-release.json
+else
+  curl -fsSL "$API" -o /tmp/oo-release.json
+fi
+echo "Release: $(jq -r .tag_name /tmp/oo-release.json)"
+jq -r '.assets[] | "  asset: \(.name)  \(.size) bytes"' /tmp/oo-release.json
+URL=$(jq -r '[.assets[] | select(.name | test("llvm-18")) | .browser_download_url][0] // empty' /tmp/oo-release.json)
+if [ -z "$URL" ]; then URL=$(jq -r '[.assets[] | select(.name | test("linux"; "i")) | .browser_download_url][0] // empty' /tmp/oo-release.json); fi
+if [ -z "$URL" ]; then URL=$(jq -r '[.assets[] | select(.name | test("\\.(tar\\.gz|tgz|tar\\.xz|zip)$")) | .browser_download_url][0] // empty' /tmp/oo-release.json); fi
+echo "Downloading $URL"
+curl -fL --retry 3 "$URL" -o /tmp/oo-toolchain.archive
+case "$URL" in
+  *.zip) unzip -q /tmp/oo-toolchain.archive -d "$TCDIR" ;;
+  *) tar -xf /tmp/oo-toolchain.archive -C "$TCDIR" ;;
+esac
+CF=$(find "$TCDIR" -type f -path '*/bin/linux/create-fself' | head -n1)
+if [ -z "$CF" ]; then echo "create-fself not found in the toolchain archive"; find "$TCDIR" -maxdepth 4 | head -80; exit 1; fi
+export OO_PS4_TOOLCHAIN="$(cd "$(dirname "$CF")/../.." && pwd)"
+chmod +x "$OO_PS4_TOOLCHAIN"/bin/linux/* || true
+echo "OO_PS4_TOOLCHAIN=$OO_PS4_TOOLCHAIN"
+ls "$OO_PS4_TOOLCHAIN" "$OO_PS4_TOOLCHAIN/bin/linux"
+ls "$OO_PS4_TOOLCHAIN/lib" | tr '\n' ' '; echo
+echo "::endgroup::"
+
+echo "::group::Third-party sources, free font and generated artwork"
+mkdir -p third_party assets/fonts sce_sys/about sce_module
+curl -fsSL --retry 3 https://raw.githubusercontent.com/nothings/stb/master/stb_image.h -o third_party/stb_image.h
+curl -fsSL --retry 3 https://raw.githubusercontent.com/nothings/stb/master/stb_truetype.h -o third_party/stb_truetype.h
+SQLITE_OK=1
+if curl -fsSL --retry 3 https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip -o /tmp/sqlite.zip; then
+  unzip -j -o -q /tmp/sqlite.zip '*/sqlite3.c' '*/sqlite3.h' -d third_party || SQLITE_OK=0
+else
+  SQLITE_OK=0
+fi
+[ -f third_party/sqlite3.c ] || SQLITE_OK=0
+FONTBASE=https://raw.githubusercontent.com/google/fonts/main/ofl/poppins
+curl -fsSL --retry 3 "$FONTBASE/Poppins-Regular.ttf" -o assets/fonts/Regular.ttf || cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf assets/fonts/Regular.ttf
+curl -fsSL --retry 3 "$FONTBASE/Poppins-SemiBold.ttf" -o assets/fonts/Bold.ttf || cp /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf assets/fonts/Bold.ttf
+curl -fsSL --retry 3 "$FONTBASE/OFL.txt" -o assets/fonts/OFL.txt || true
+python3 ci/make_assets.py
+file sce_sys/icon0.png sce_sys/pic1.png || true
+for m in libc.prx libSceFios2.prx; do
+  P=$(find "$OO_PS4_TOOLCHAIN" -type f -name "$m" | head -n1 || true)
+  if [ -n "$P" ]; then cp "$P" sce_module/; echo "module: $P"; fi
+done
+R=$(find "$OO_PS4_TOOLCHAIN" -type f -name right.sprx | head -n1 || true)
+if [ -n "$R" ]; then cp "$R" sce_sys/about/right.sprx; echo "about: $R"; fi
+echo "::endgroup::"
+
+echo "::group::Compile and package"
+export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
+if [ "$SQLITE_OK" = "1" ] && make USE_SQLITE=1; then
+  echo "Built WITH app.db (SQLite) support"
+else
+  echo "::warning::Build with SQLite failed or SQLite unavailable - rebuilding without app.db support (folder scan only)"
+  make clean-build
+  make USE_SQLITE=0
+fi
+echo "::endgroup::"
+
+mkdir -p out
+PKG=$(ls *.pkg | head -n1)
+cp "$PKG" out/
+ls -la out
