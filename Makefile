@@ -1,14 +1,16 @@
-# Next-Gen Launcher - build rules
+# AS5 - build rules (this project started as Next-Gen Launcher 1.00)
 # Layout follows the OpenOrbis PS4 Toolchain sample Makefiles (clang + ld.lld -> create-fself -> create-gp4 -> PkgTool.Core).
 
-TITLE      := Next-Gen Launcher
-VERSION    := 01.00
+TITLE      := AS5
+VERSION    := 02.00
 TITLE_ID   := NGLN00001
 CONTENT_ID := IV0000-NGLN00001_00-NGLAUNCHER000000
 USE_SQLITE ?= 1
 
-# Libraries linked into the ELF.
-LIBS := -lc -lkernel -lc++ -lSceUserService -lSceVideoOut -lScePad -lSceSystemService
+# The title ID and content ID are kept from 1.00 so AS5 installs as an update.
+
+# Libraries linked into the ELF (SceAudioOut is new in AS5 for its sounds).
+LIBS := -lc -lkernel -lc++ -lSceUserService -lSceVideoOut -lScePad -lSceSystemService -lSceAudioOut
 
 TOOLCHAIN := $(OO_PS4_TOOLCHAIN)
 TOOLBIN   := $(TOOLCHAIN)/bin/linux
@@ -30,7 +32,7 @@ CXXFLAGS := $(CFLAGS) -isystem $(TOOLCHAIN)/include/c++/v1 -std=c++17
 SQLITE_FLAGS := -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_WAL -DSQLITE_MAX_MMAP_SIZE=0 -DSQLITE_OMIT_SHARED_CACHE -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_OMIT_DEPRECATED -DSQLITE_TEMP_STORE=3 -w
 LDFLAGS  := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr -L$(TOOLCHAIN)/lib $(LIBS) $(TOOLCHAIN)/lib/crt1.o
 
-PKGFILES = eboot.bin sce_sys/param.sfo sce_sys/icon0.png $(wildcard sce_sys/pic1.png) $(wildcard sce_sys/about/right.sprx) $(wildcard sce_module/*.prx) $(wildcard assets/fonts/*)
+PKGFILES = eboot.bin sce_sys/param.sfo sce_sys/icon0.png $(wildcard sce_sys/pic1.png) $(wildcard sce_sys/about/right.sprx) $(wildcard sce_module/*.prx) $(wildcard assets/fonts/*) $(wildcard assets/audio/*/*.wav)
 
 .PHONY: all clean clean-build
 
@@ -60,7 +62,7 @@ eboot.bin: $(OBJS)
 	$(LD) $(OBJS) -o build/eboot.elf $(LDFLAGS)
 	$(TOOLBIN)/create-fself -in=build/eboot.elf -out=build/eboot.oelf --eboot "eboot.bin" --paid 0x3800000000000011
 
-$(INTDIR)/%.o: src/%.cpp
+$(INTDIR)/%.o: src/%.cpp src/*.h
 	@mkdir -p $(INTDIR)
 	$(CXX) $(CXXFLAGS) -o $@ $<
 

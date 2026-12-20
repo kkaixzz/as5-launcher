@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# CI build script for Next-Gen Launcher (GitHub Actions, ubuntu-24.04).
+# CI build script for AS5 (GitHub Actions, ubuntu-24.04).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 echo "::group::Install build packages"
 sudo apt-get update -y
-sudo apt-get install -y --no-install-recommends clang lld llvm make curl jq unzip file python3-pil fonts-dejavu-core
+sudo apt-get install -y --no-install-recommends clang lld llvm make curl jq unzip file python3-pil python3-numpy fonts-dejavu-core
 clang --version
 ld.lld --version
 echo "::endgroup::"
@@ -55,6 +55,9 @@ curl -fsSL --retry 3 "$FONTBASE/Poppins-Regular.ttf" -o assets/fonts/Regular.ttf
 curl -fsSL --retry 3 "$FONTBASE/Poppins-SemiBold.ttf" -o assets/fonts/Bold.ttf || cp /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf assets/fonts/Bold.ttf
 curl -fsSL --retry 3 "$FONTBASE/OFL.txt" -o assets/fonts/OFL.txt || true
 python3 ci/make_assets.py
+# AS5 sounds: committed WAVs are used as they are; any missing file is regenerated
+python3 tools/gen_audio.py --check || python3 tools/gen_audio.py
+ls -la assets/audio/*/
 file sce_sys/icon0.png sce_sys/pic1.png || true
 for m in libc.prx libSceFios2.prx; do
   P=$(find "$OO_PS4_TOOLCHAIN" -type f -name "$m" | head -n1 || true)
