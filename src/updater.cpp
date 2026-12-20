@@ -1,10 +1,11 @@
-// AS5 in-app updater. System networking exports are resolved from their
-// runtime modules because the OpenOrbis toolchain does not link these stubs.
+// AS5 in-app updater. Uses the OpenOrbis SceNet/SceSsl/SceHttp APIs.
+// TLS certificate verification is left enabled; AS5 never installs a custom
+// "accept every certificate" callback.
 #include "updater.h"
-#include <orbis/libkernel.h>
 #include <orbis/Http.h>
 #include <orbis/Ssl.h>
 #include <orbis/Net.h>
+#include <orbis/Sysmodule.h>
 #include <atomic>
 #include <mutex>
 #include <thread>
@@ -25,90 +26,10 @@ static const char* PACKAGE_PATH = "/data/AS5/updates/AS5.pkg";
 static const char* PART_PATH = "/data/AS5/updates/AS5.pkg.part";
 static const char* CURRENT_VERSION = "2.1.0-dev";
 
-struct Api {
-    int netModule, sslModule, httpModule;
-    int pool, ssl, http;
-    int32_t (*netInit)();
-    int32_t (*netPoolCreate)(const char*, int32_t, int32_t);
-    void (*netPoolDestroy)(int32_t);
-    int32_t (*sslInit)(size_t);
-    void (*sslTerm)(int32_t);
-    int32_t (*httpInit)(int32_t, int32_t, size_t);
-    int32_t (*httpTerm)(int32_t);
-    int32_t (*httpCreateTemplate)(int32_t, const char*, int32_t, int32_t);
-    int32_t (*httpCreateConnectionWithURL)(int32_t, const char*, bool);
-    int32_t (*httpCreateRequestWithURL)(int32_t, int32_t, const char*, uint64_t);
-    int32_t (*httpAddRequestHeader)(int32_t, const char*, const char*, int32_t);
-    int32_t (*httpSendRequest)(int32_t, const void*, size_t);
-    int32_t (*httpGetStatusCode)(int32_t, int32_t*);
-    int32_t (*httpGetAllResponseHeaders)(int32_t, char**, size_t*);
-    int32_t (*httpGetResponseContentLength)(int32_t, int32_t*, size_t*);
-    int32_t (*httpReadData)(int32_t, void*, uint32_t);
-    int32_t (*httpDeleteRequest)(int32_t);
-    int32_t (*httpDeleteConnection)(int32_t);
-    int32_t (*httpDeleteTemplate)(int32_t);
-};
-static Api g_api = {};
 static std::mutex g_mutex;
 static std::atomic<bool> g_busy(false);
 static std::string g_downloadUrl;
 static Status g_status = { IDLE, "", "Not checked yet", "", 0, 0, false };
-
-template <typename T>
-static bool resolve(int module, const char* name, T& fn) {
-    void* address = NULL;
-    if (module < 0 || sceKernelDlsym(module, name, &address) < 0 || !address) return false;
-    fn = reinterpret_cast<T>(address);
-    return true;
-}
-
-static bool netInit(std::string& error) {
-    memset(&g_api, 0, sizeof(g_api));
-    g_api.netModule = g_api.sslModule = g_api.httpModule = -1;
-    g_api.pool = g_api.ssl = g_api.http = -1;
-    g_api.netModule = (int)sceKernelLoadStartModule("/system/common/lib/libSceNet.sprx", 0, NULL, 0, NULL, NULL);
-    g_api.sslModule = (int)sceKernelLoadStartModule("/system/common/lib/libSceSsl.sprx", 0, NULL, 0, NULL, NULL);
-    g_api.httpModule = (int)sceKernelLoadStartModule("/system/common/lib/libSceHttp.sprx", 0, NULL, 0, NULL, NULL);
-    if (g_api.netModule < 0 || g_api.sslModule < 0 || g_api.httpModule < 0) {
-        error = "Could not load PS4 HTTPS modules";
-        return false;
-    }
-#define AS5_RESOLVE(module, symbol, field) if (!resolve(module, symbol, g_api.field)) { error = std::string("Missing system API: ") + symbol; return false; }
-    AS5_RESOLVE(g_api.netModule, "sceNetInit", netInit)
-    AS5_RESOLVE(g_api.netModule, "sceNetPoolCreate", netPoolCreate)
-    AS5_RESOLVE(g_api.netModule, "sceNetPoolDestroy", netPoolDestroy)
-    AS5_RESOLVE(g_api.sslModule, "sceSslInit", sslInit)
-    AS5_RESOLVE(g_api.sslModule, "sceSslTerm", sslTerm)
-    AS5_RESOLVE(g_api.httpModule, "sceHttpInit", httpInit)
-    AS5_RESOLVE(g_api.httpModule, "sceHttpTerm", httpTerm)
-    AS5_RESOLVE(g_api.httpModule, "sceHttpCreateTemplate", httpCreateTemplate)
-    AS5_RESOLVE(g_api.httpModule, "sceHttpCreateConnectionWithURL", httpCreateConnectionWithURL)
-    AS5_RESOLVE(g_api.httpModule, "sceHttpCreateRequestWithURL", httpCreateRequestWithURL)
-    AS5_RESOLVE(g_api.httpModule, "sceHttpAddRequestHeader", httpAddRequestHeader)
-    AS5_RESOLVE(g_api.httpModule, "sceHttpSendRequest", httpSendRequest)
-    AS5_RESOLVE(g_api.httpModule, "sceHttpGetStatusCode", httpGetStatusCode)
-    AS5_RESOLVE(g_api.httpModule, "sceHttpGetAllResponseHeaders", httpGetAllResponseHeaders)
-    AS5_RESOLVE(g_api.httpModule, "sceHttpGetResponseContentLength", httpGetResponseContentLength)
-    AS5_RESOLVE(g_api.httpModule, "sceHttpReadData", httpReadData)
-    AS5_RESOLVE(g_api.httpModule, "sceHttpDeleteRequest", httpDeleteRequest)
-    AS5_RESOLVE(g_api.httpModule, "sceHttpDeleteConnection", httpDeleteConnection)
-    AS5_RESOLVE(g_api.httpModule, "sceHttpDeleteTemplate", httpDeleteTemplate)
-#undef AS5_RESOLVE
-
-    if (g_api.netInit() < 0) { error = "sceNetInit failed"; return false; }
-    g_api.pool = g_api.netPoolCreate("AS5Updater", 4 * 1024, 0);
-    if (g_api.pool < 0) { error = "Could not create network pool"; return false; }
-    g_api.ssl = g_api.sslInit(SSL_POOLSIZE);
-    if (g_api.ssl < 0) { error = "Could not initialize SSL"; return false; }
-    g_api.http = g_api.httpInit(g_api.pool, g_api.ssl, LIBHTTP_POOLSIZE);
-    if (g_api.http < 0) { error = "Could not initialize HTTP"; return false; }
-    return true;
-}
-static void netEnd() {
-    if (g_api.http >= 0 && g_api.httpTerm) g_api.httpTerm(g_api.http);
-    if (g_api.ssl >= 0 && g_api.sslTerm) g_api.sslTerm(g_api.ssl);
-    if (g_api.pool >= 0 && g_api.netPoolDestroy) g_api.netPoolDestroy(g_api.pool);
-}
 
 static void setState(State s, const std::string& message) {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -133,10 +54,33 @@ Status getStatus() {
     return g_status;
 }
 
+static bool netInit(int& pool, int& ssl, int& http) {
+    pool = ssl = http = -1;
+    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);
+    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SSL);
+    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_HTTP);
+    int r = sceNetInit();
+    if (r < 0) return false;
+    pool = sceNetPoolCreate("AS5Updater", 4 * 1024, 0);
+    if (pool < 0) return false;
+    ssl = sceSslInit(SSL_POOLSIZE);
+    if (ssl < 0) return false;
+    http = sceHttpInit(pool, ssl, LIBHTTP_POOLSIZE);
+    return http >= 0;
+}
+static void netEnd(int pool, int ssl, int http) {
+    if (http >= 0) sceHttpTerm(http);
+    if (ssl >= 0) {
+        extern int32_t as5_ssl_term(int32_t) __asm__("sceSslTerm");
+        as5_ssl_term(ssl);
+    }
+    if (pool >= 0) sceNetPoolDestroy(pool);
+}
+
 static std::string headerLocation(int req) {
     char* raw = NULL;
     size_t n = 0;
-    if (g_api.httpGetAllResponseHeaders(req, &raw, &n) < 0 || !raw || !n) return "";
+    if (sceHttpGetAllResponseHeaders(req, &raw, &n) < 0 || !raw || !n) return "";
     std::string h(raw, n);
     size_t p = 0;
     while (p < h.size()) {
@@ -161,23 +105,29 @@ static bool httpGet(const std::string& initialUrl,
                     const std::function<bool(const void*, size_t)>& sink,
                     uint64_t& contentLength,
                     std::string& error) {
-    if (!netInit(error)) { netEnd(); return false; }
+    int pool, ssl, http;
+    if (!netInit(pool, ssl, http)) {
+        netEnd(pool, ssl, http);
+        error = "Could not initialize PS4 network services";
+        return false;
+    }
+
     std::string url = initialUrl;
     bool ok = false;
     for (int redirect = 0; redirect <= 5; ++redirect) {
-        int tpl = g_api.httpCreateTemplate(g_api.http, "AS5-Updater/2.1", ORBIS_HTTP_VERSION_1_1, 1);
+        int tpl = sceHttpCreateTemplate(http, "AS5-Updater/2.1", ORBIS_HTTP_VERSION_1_1, 1);
         int conn = -1, req = -1, code = 0;
         if (tpl < 0) { error = "HTTPS template failed"; break; }
-        conn = g_api.httpCreateConnectionWithURL(tpl, url.c_str(), true);
-        if (conn < 0) { error = "HTTPS connection failed"; g_api.httpDeleteTemplate(tpl); break; }
-        req = g_api.httpCreateRequestWithURL(conn, ORBIS_METHOD_GET, url.c_str(), 0);
+        conn = sceHttpCreateConnectionWithURL(tpl, url.c_str(), 1);
+        if (conn < 0) { error = "HTTPS connection failed"; sceHttpDeleteTemplate(tpl); break; }
+        req = sceHttpCreateRequestWithURL(conn, ORBIS_METHOD_GET, url.c_str(), 0);
         if (req < 0) {
             error = "HTTPS request failed";
-            g_api.httpDeleteConnection(conn); g_api.httpDeleteTemplate(tpl); break;
+            sceHttpDeleteConnection(conn); sceHttpDeleteTemplate(tpl); break;
         }
-        g_api.httpAddRequestHeader(req, "Accept", "application/vnd.github+json", 0);
-        int r = g_api.httpSendRequest(req, NULL, 0);
-        if (r < 0 || g_api.httpGetStatusCode(req, &code) < 0) {
+        sceHttpAddRequestHeader(req, "Accept", "application/vnd.github+json", 0);
+        int r = sceHttpSendRequest(req, NULL, 0);
+        if (r < 0 || sceHttpGetStatusCode(req, &code) < 0) {
             error = "Could not read the HTTPS response";
         } else if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
             std::string next = headerLocation(req);
@@ -188,13 +138,14 @@ static bool httpGet(const std::string& initialUrl,
         } else {
             int lenType = ORBIS_HTTP_CONTENTLEN_NOT_FOUND;
             size_t length = 0;
-            if (g_api.httpGetResponseContentLength(req, &lenType, &length) == 0 &&
+            if (sceHttpGetResponseContentLength(req, &lenType, &length) == 0 &&
                 lenType == ORBIS_HTTP_CONTENTLEN_EXIST) contentLength = (uint64_t)length;
             else contentLength = 0;
+
             unsigned char buffer[64 * 1024];
             uint64_t received = 0;
             for (;;) {
-                int count = g_api.httpReadData(req, buffer, sizeof(buffer));
+                int count = sceHttpReadData(req, buffer, sizeof(buffer));
                 if (count < 0) { error = "Download stream failed"; break; }
                 if (count == 0) { ok = true; break; }
                 if (!sink(buffer, (size_t)count)) { error = "Could not save downloaded data"; break; }
@@ -202,12 +153,12 @@ static bool httpGet(const std::string& initialUrl,
                 setProgress(received, contentLength);
             }
         }
-        if (req >= 0) g_api.httpDeleteRequest(req);
-        if (conn >= 0) g_api.httpDeleteConnection(conn);
-        if (tpl >= 0) g_api.httpDeleteTemplate(tpl);
+        if (req >= 0) sceHttpDeleteRequest(req);
+        if (conn >= 0) sceHttpDeleteConnection(conn);
+        if (tpl >= 0) sceHttpDeleteTemplate(tpl);
         if (ok || (code != 301 && code != 302 && code != 303 && code != 307 && code != 308)) break;
     }
-    netEnd();
+    netEnd(pool, ssl, http);
     return ok;
 }
 
