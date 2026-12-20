@@ -8,6 +8,8 @@
 #include "platform.h"
 #include "updater.h"
 #include "version.h"
+#include "games_ui.h"
+#include "rawg.h"
 #include <stdio.h>
 #include <string.h>
 #include <algorithm>
@@ -29,6 +31,7 @@ static bool s_buttonTest = false;
 static double s_backHeld = 0.0;
 static int s_choiceTrack = 0, s_safe = 0, s_signIn = 0;
 static bool s_bootAnim = true, s_bootSound = true;
+static std::string s_rawgMessage = "Not tested yet";
 
 void settingsEnter(int category) {
     s_cat = (category >= 0 && category < CAT_COUNT) ? category : 0;
@@ -62,6 +65,65 @@ static ui::Row actionRow(const std::string& label, std::function<void()> act, co
 }
 static ui::Row infoRow(const std::string& label, const std::string& value, const std::string& note = "") {
     ui::Row r; r.kind = ui::ROW_INFO; r.label = label; r.value = value; r.note = note; return r;
+}
+
+void rawgSettingsRows(std::vector<ui::Row>& rows) {
+    rawg::Result result;
+    if (rawg::takeResult(rawg::TEST, result)) {
+        s_rawgMessage = result.ok ? "Connection successful. RAWG accepted the saved key."
+                                 : result.error;
+        if (result.ok) audio::play(audio::SFX_SUCCESS);
+        else audio::play(audio::SFX_ERROR);
+    }
+
+    rows.push_back(infoRow("RAWG API key", rawg::keyStatus(),
+        "Stored as plain text in /data/AS5/rawg/api.key. Anyone who can read console files can read it. AS5 masks it on screen and never logs it."));
+    rows.push_back(actionRow("Set / update RAWG API key", [] {
+        oskOpenMasked("RAWG API key", 64, [](bool ok, const std::string& key) {
+            if (!ok) return;
+            std::string err;
+            if (rawg::saveKey(key, err)) {
+                s_rawgMessage = "Key saved. Test the connection before searching.";
+                audio::play(audio::SFX_SUCCESS);
+                showToast("RAWG key saved");
+            } else {
+                audio::play(audio::SFX_ERROR);
+                dialogOpen("RAWG key", err, { "OK" }, nullptr);
+            }
+        });
+    }, "", "The key is hidden while you type. Do not share it or commit it to GitHub. Local file storage is not secure against console file access."));
+
+    if (rawg::hasKey()) {
+        rows.push_back(actionRow("Remove RAWG API key", [] {
+            dialogOpen("Remove RAWG key?", "This deletes the locally stored API key. Your manually added games and artwork are not affected.",
+                       { "Cancel", "Remove" }, [](int i) {
+                if (i != 1) return;
+                std::string err;
+                if (rawg::removeKey(err)) {
+                    s_rawgMessage = "API key removed.";
+                    showToast("RAWG key removed");
+                } else {
+                    dialogOpen("RAWG key", err, { "OK" }, nullptr);
+                }
+            });
+        }));
+    }
+
+    rows.push_back(actionRow("Test RAWG connection", [] {
+        std::string err;
+        if (!rawg::startTest(err)) {
+            s_rawgMessage = err;
+            dialogOpen("RAWG connection", err, { "OK" }, nullptr);
+            return;
+        }
+        s_rawgMessage = "Testing connection...";
+        showToast("Testing RAWG connection");
+    }, "", "Sends one small request. The key is never shown in the result or logs."));
+    rows.push_back(infoRow("RAWG connection", s_rawgMessage));
+    rows.push_back(actionRow("Clear RAWG response cache", [] {
+        int n = rawg::clearCache();
+        showToast("Cleared " + std::to_string(n) + " cached RAWG responses");
+    }, "", "Removes cached search and details responses. Downloaded artwork is kept."));
 }
 
 static std::vector<ui::Row> buildRows() {
@@ -194,8 +256,9 @@ static std::vector<ui::Row> buildRows() {
         break;
     }
     case CAT_NETWORK:
-        rows.push_back(infoRow("AS5 network use", "Updates only", "AS5 connects to GitHub Releases only when you check for or download an update. No accounts, ads or telemetry."));
+        rows.push_back(infoRow("AS5 network use", "Updates and optional RAWG", "AS5 connects to GitHub Releases for updates. RAWG is optional and only used when you choose to search or test it."));
         rows.push_back(infoRow("Connection status", "Not available", "Reading the console's network state needs system-level access that this build does not use. Check it in the console's own network settings."));
+        rawgSettingsRows(rows);
         break;
     case CAT_NOTIFICATIONS:
         rows.push_back(toggleRow("Notifications", &p.notifications, prefChanged));
