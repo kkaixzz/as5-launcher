@@ -189,8 +189,15 @@ static void scanThread(bool useCache) {
     }
     std::unique_ptr<Library> lib(new Library());
     scanLibrary(*lib, onScanProgress);
+    // An unavailable scan is not evidence that the installed library is empty.
+    // Keep the last-known cache/list visible until a discovery source answers.
+    if (lib->source.find("no readable title source") == 0) {
+        printf("[AS5] library scan unavailable; preserving last-known list: %s\\n", lib->source.c_str());
+        A.scanning = false;
+        return;
+    }
     saveLibraryCache(*lib);
-    printf("[AS5] library: %d games, %d apps, %d hidden, source=%s\n", (int)lib->games.size(),
+    printf("[AS5] library: %d games, %d apps, %d hidden, source=%s\\n", (int)lib->games.size(),
            (int)lib->media.size(), lib->hidden, lib->source.c_str());
     post(std::move(lib));
     A.scanning = false;
