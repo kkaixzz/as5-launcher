@@ -11,6 +11,7 @@
 #include <dirent.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <errno.h>
 #include <algorithm>
 #ifdef NGL_USE_SQLITE
 #include "sqlite3.h"
@@ -201,28 +202,42 @@ static void finish(Library& lib, std::vector<AppEntry>& all) {
     }
 }
 
+static int scanTitleDirectory(const char* path, std::vector<AppEntry>& all, int& openError) {
+    DIR* d = opendir(path);
+    if (!d) { if (!openError) openError = errno; return 0; }
+    int count = 0;
+    struct dirent* e;
+    while ((e = readdir(d)) != nullptr) {
+        if (!validTitleId(e->d_name)) continue;
+        addOrUpdate(all, e->d_name, std::string(), std::string());
+        count++;
+    }
+    closedir(d);
+    return count;
+}
+
 void scanLibrary(Library& lib, ProgressFn fn) {
     std::vector<AppEntry> all;
     lib.source.clear();
     lib.fromCache = false;
     lib.hidden = 0;
+    int appError = 0, metaError = 0, systemError = 0;
 #ifdef NGL_USE_SQLITE
     int dbCount = readAppDb(all);
     if (dbCount > 0) lib.source = "app.db (" + std::to_string(dbCount) + ")";
 #endif
-    int dirCount = 0;
-    DIR* d = opendir("/user/app");
-    if (d) {
-        struct dirent* e;
-        while ((e = readdir(d)) != nullptr) {
-            if (!validTitleId(e->d_name)) continue;
-            addOrUpdate(all, e->d_name, std::string(), std::string());
-            dirCount++;
-        }
-        closedir(d);
-    }
+    int dirCount = scanTitleDirectory("/user/app", all, appError);
+    int systemCount = scanTitleDirectory("/system_ex/app", all, systemError);
+    int metaCount = scanTitleDirectory("/user/appmeta", all, metaError);
     if (dirCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/user/app (") + std::to_string(dirCount) + ")";
-    if (lib.source.empty()) lib.source = "nothing readable";
+    if (systemCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/system_ex/app (") + std::to_string(systemCount) + ")";
+    if (metaCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/user/appmeta (") + std::to_string(metaCount) + ")";
+    if (lib.source.empty()) {
+        char diagnostic[160];
+        snprintf(diagnostic, sizeof(diagnostic), "no readable title source (app.db; /user/app errno %d; /system_ex/app errno %d; /user/appmeta errno %d)",
+                 appError, systemError, metaError);
+        lib.source = diagnostic;
+    }
     all.erase(std::remove_if(all.begin(), all.end(), [](const AppEntry& a) { return a.id == OWN_TITLE_ID; }), all.end());
 
     std::vector<AppEntry> keep;
