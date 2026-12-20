@@ -74,13 +74,24 @@ static bool netInit(int& pool, int& ssl, int& http) {
     static int netResult = 0;
     std::call_once(netOnce, [] { netResult = sceNetInit(); });
     if (netResult < 0) {
-        printf("[AS5 updater] sceNetInit: 0x%08X\\n", (unsigned)netResult);
+        printf("[AS5 updater] sceNetInit failed: 0x%08X\\n", (unsigned)netResult);
         return false;
     }
+    // SSL is process-wide for this app. Initialize it once instead of leaking
+    // a new SSL context on every check/download.
+    static std::once_flag sslOnce;
+    static int sharedSsl = -1;
+    std::call_once(sslOnce, [] { sharedSsl = sceSslInit(SSL_POOLSIZE); });
+    if (sharedSsl < 0) {
+        printf("[AS5 updater] sceSslInit failed: 0x%08X\\n", (unsigned)sharedSsl);
+        return false;
+    }
+    ssl = sharedSsl;
     pool = sceNetPoolCreate("AS5Updater", 4 * 1024, 0);
-    if (pool < 0) { printf("[AS5 updater] sceNetPoolCreate: 0x%08X\\n", (unsigned)pool); sceNetTerm(); return false; }
-    ssl = sceSslInit(SSL_POOLSIZE);
-    if (ssl < 0) { printf("[AS5 updater] sceSslInit: 0x%08X\\n", (unsigned)ssl); sceNetPoolDestroy(pool); sceNetTerm(); pool = -1; return false; }
+    if (pool < 0) {
+        printf("[AS5 updater] sceNetPoolCreate failed: 0x%08X\\n", (unsigned)pool);
+        return false;
+    }
     http = sceHttpInit(pool, ssl, LIBHTTP_POOLSIZE);
     if (http < 0) printf("[AS5 updater] sceHttpInit: 0x%08X\\n", (unsigned)http);
     return http >= 0;
@@ -90,6 +101,7 @@ static void netEnd(int pool, int ssl, int http) {
     // Tear down only request-scoped HTTP/pool resources; do not terminate the
     // global SSL or network modules from this detached worker.
     if (http >= 0) sceHttpTerm(http);
+    // SSL and the network module are shared, process-lifetime resources.
     (void)ssl;
     if (pool >= 0) sceNetPoolDestroy(pool);
 }
@@ -240,7 +252,20 @@ bool checkAsync() {
         g_status.state = CHECKING; g_status.message = "Starting update check";
         g_status.received = g_status.total = 0;
     }
-    std::thread(checkWorker).detach();
+    try {
+        std::thread([] {
+            try { checkWorker(); }
+            catch (...) {
+                setState(FAILED, "Update check stopped after an internal error");
+                g_busy.store(false);
+                printf("[AS5 updater] update-check worker threw an exception\\n");
+            }
+        }).detach();
+    } catch (...) {
+        setState(FAILED, "Could not start the update-check worker");
+        g_busy.store(false);
+        return false;
+    }
     return true;
 }
 
@@ -302,7 +327,20 @@ bool downloadAsync() {
         g_status.state = DOWNLOADING; g_status.message = "Starting download";
         g_status.received = g_status.total = 0;
     }
-    std::thread(downloadWorker, url).detach();
+    try {
+        std::thread([url] {
+            try { downloadWorker(url); }
+            catch (...) {
+                setState(FAILED, "Download stopped after an internal error");
+                g_busy.store(false);
+                printf("[AS5 updater] download worker threw an exception\\n");
+            }
+        }).detach();
+    } catch (...) {
+        setState(FAILED, "Could not start the download worker");
+        g_busy.store(false);
+        return false;
+    }
     return true;
 }
 
