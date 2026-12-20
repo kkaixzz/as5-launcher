@@ -116,12 +116,21 @@ void go(Screen s, float fadeSeconds) {
 }
 
 static void stepTransition() {
+    // Ease the fade in/out instead of changing alpha at a constant rate.
+    // ui::approach also respects the Reduced Motion setting.
     if (s_phase == 1) {
-        s_fadeA += A.dt / s_fadeLen;
-        if (s_fadeA >= 1.0f) { s_fadeA = 1.0f; enterScreen(s_next); s_phase = 2; }
+        s_fadeA = ui::approach(s_fadeA, 1.0f, 13.0f, A.dt);
+        if (s_fadeA >= 0.995f) {
+            s_fadeA = 1.0f;
+            enterScreen(s_next);
+            s_phase = 2;
+        }
     } else if (s_phase == 2) {
-        s_fadeA -= A.dt / 0.22f;
-        if (s_fadeA <= 0.0f) { s_fadeA = 0.0f; s_phase = 0; }
+        s_fadeA = ui::approach(s_fadeA, 0.0f, 9.0f, A.dt);
+        if (s_fadeA <= 0.005f) {
+            s_fadeA = 0.0f;
+            s_phase = 0;
+        }
     }
 }
 
