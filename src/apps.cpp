@@ -205,7 +205,12 @@ static void finish(Library& lib, std::vector<AppEntry>& all) {
 
 static int scanTitleDirectory(const char* path, std::vector<AppEntry>& all, int& openError) {
     DIR* d = opendir(path);
-    if (!d) { if (!openError) openError = errno; return 0; }
+    if (!d) {
+        int err = errno;
+        if (!openError) openError = err;
+        printf("[AS5 scan] opendir %s failed: errno=%d (%s)\\n", path, err, strerror(err));
+        return 0;
+    }
     int count = 0;
     struct dirent* e;
     while ((e = readdir(d)) != nullptr) {
@@ -214,6 +219,7 @@ static int scanTitleDirectory(const char* path, std::vector<AppEntry>& all, int&
         count++;
     }
     closedir(d);
+    printf("[AS5 scan] %s: %d title-ID folders\\n", path, count);
     return count;
 }
 
@@ -231,6 +237,8 @@ void scanLibrary(Library& lib, ProgressFn fn) {
     int systemCount = scanTitleDirectory("/system_ex/app", all, systemError);
     int metaCount = scanTitleDirectory("/user/appmeta", all, metaError);
     int privMetaCount = scanTitleDirectory("/system_data/priv/appmeta", all, privMetaError);
+    printf("[AS5 scan] source totals: app.db=%zu user/app=%d system_ex/app=%d user/appmeta=%d priv/appmeta=%d\\n",
+           all.size(), dirCount, systemCount, metaCount, privMetaCount);
     if (dirCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/user/app (") + std::to_string(dirCount) + ")";
     if (systemCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/system_ex/app (") + std::to_string(systemCount) + ")";
     if (metaCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/user/appmeta (") + std::to_string(metaCount) + ")";
@@ -242,6 +250,7 @@ void scanLibrary(Library& lib, ProgressFn fn) {
         lib.source = diagnostic;
     }
     all.erase(std::remove_if(all.begin(), all.end(), [](const AppEntry& a) { return a.id == OWN_TITLE_ID; }), all.end());
+    printf("[AS5 scan] unique title IDs before metadata filtering: %zu\\n", all.size());
 
     std::vector<AppEntry> keep;
     int total = (int)all.size();
