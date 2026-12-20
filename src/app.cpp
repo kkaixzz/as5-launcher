@@ -237,6 +237,18 @@ static void adoptLibrary() {
         lib = std::move(s_libPending);
     }
     if (!lib) return;
+    // If the fresh scan couldn't read any discovery source, do not replace a
+    // populated last-known-good cache with an empty result. The cache remains
+    // visibly marked as cached, so users can retry from Settings > Storage.
+    if (!lib->fromCache && lib->games.empty() && lib->media.empty() &&
+        lib->source.find("no readable title source") == 0 &&
+        A.lib.fromCache && (!A.lib.games.empty() || !A.lib.media.empty())) {
+        A.lib.report.push_back(std::make_pair(std::string("Cache safety"),
+            std::string("Fresh scan had no readable source; previous cached results were preserved. Retry the scan from Settings > Storage.")));
+        printf("[AS5] fresh scan unavailable; keeping %d cached titles\\n",
+               (int)(A.lib.games.size() + A.lib.media.size()));
+        return;
+    }
     A.lib = std::move(*lib);
     A.games.clear(); A.media.clear(); A.all.clear();
     for (auto& e : A.lib.games) { A.games.push_back(&e); A.all.push_back(&e); }
