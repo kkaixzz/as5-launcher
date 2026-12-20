@@ -1,3 +1,4 @@
+.DEFAULT_GOAL := all
 # AS5 - build rules (this project started as Next-Gen Launcher 1.00)
 # Layout follows the OpenOrbis PS4 Toolchain sample Makefiles (clang + ld.lld -> create-fself -> create-gp4 -> PkgTool.Core).
 
