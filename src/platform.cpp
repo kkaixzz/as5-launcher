@@ -7,6 +7,12 @@
 #include <string.h>
 #include <time.h>
 
+// Some OpenOrbis releases declare sceSystemServiceLaunchApp as an empty stub
+// "void f()", which cannot be called with arguments from C++. Bind our own
+// prototype to the same exported symbol so the call compiles on every release.
+extern "C" int32_t as5_launch_app(const char* titleId, const char* argv[], LncAppParam* param)
+    __asm__("sceSystemServiceLaunchApp");
+
 namespace platform {
 
 // Real launch through the system launcher service (as in Next-Gen Launcher 1.00).
@@ -18,7 +24,7 @@ int launchTitle(const std::string& id, int32_t userId) {
     p.app_opt = 0;
     p.crash_report = 0;
     p.LaunchAppCheck_flag = LaunchApp_None;
-    int r = sceSystemServiceLaunchApp(id.c_str(), NULL, &p);
+    int r = as5_launch_app(id.c_str(), NULL, &p);
     printf("[AS5] launch %s -> 0x%08X\n", id.c_str(), (unsigned)r);
     return r;
 }
@@ -45,7 +51,8 @@ static struct tm localNow(int tzMin, int dst) {
     now += (time_t)(tzMin + (dst ? 60 : 0)) * 60;
     struct tm tmv;
     memset(&tmv, 0, sizeof(tmv));
-    gmtime_r(&now, &tmv);
+    const struct tm* g = gmtime(&now);  // single-threaded UI, so gmtime is safe here
+    if (g) tmv = *g;
     return tmv;
 }
 
