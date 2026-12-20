@@ -188,6 +188,18 @@ keys are ignored and every value is range checked.
 | `ci/` | Build script, workflow, package art, release notes |
 | `docs/AUDIT.md` | Audit of the project before the AS5 rebuild |
 
+## Updates
+
+The development branch includes an on-demand updater in Settings > Updates. It checks
+the GitHub release tagged `as5-rebuild-latest`, downloads the PKG over HTTPS into
+`/data/AS5/updates/AS5.pkg`, checks the response length and PS4 PKG header, then
+offers an installation handoff. It does not disable TLS certificate checks.
+
+The direct internal installer APIs require system privileges that are not part of the
+normal OpenOrbis app environment. This build therefore does not attempt a privileged
+silent install. Complete the install using the console's supported package-installation
+flow. Development releases are published automatically from `as5-rebuild`.
+
 ## Test on real hardware
 
 The code has not run on a console yet. Please check:
