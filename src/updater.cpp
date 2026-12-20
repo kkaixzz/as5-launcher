@@ -60,12 +60,13 @@ static bool netInit(int& pool, int& ssl, int& http) {
     sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SSL);
     sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_HTTP);
     int r = sceNetInit();
-    if (r < 0) return false;
+    if (r < 0) { printf("[AS5 updater] sceNetInit: 0x%08X\\n", (unsigned)r); return false; }
     pool = sceNetPoolCreate("AS5Updater", 4 * 1024, 0);
-    if (pool < 0) return false;
+    if (pool < 0) { printf("[AS5 updater] sceNetPoolCreate: 0x%08X\\n", (unsigned)pool); sceNetTerm(); return false; }
     ssl = sceSslInit(SSL_POOLSIZE);
-    if (ssl < 0) return false;
+    if (ssl < 0) { printf("[AS5 updater] sceSslInit: 0x%08X\\n", (unsigned)ssl); sceNetPoolDestroy(pool); sceNetTerm(); pool = -1; return false; }
     http = sceHttpInit(pool, ssl, LIBHTTP_POOLSIZE);
+    if (http < 0) printf("[AS5 updater] sceHttpInit: 0x%08X\\n", (unsigned)http);
     return http >= 0;
 }
 static void netEnd(int pool, int ssl, int http) {
@@ -74,7 +75,12 @@ static void netEnd(int pool, int ssl, int http) {
         extern int32_t as5_ssl_term(int32_t) __asm__("sceSslTerm");
         as5_ssl_term(ssl);
     }
-    if (pool >= 0) sceNetPoolDestroy(pool);
+    if (pool >= 0) {
+        sceNetPoolDestroy(pool);
+        // OpenOrbis declares sceNetTerm as void. Pair it with sceNetInit so
+        // repeated checks do not leave the network stack initialized.
+        sceNetTerm();
+    }
 }
 
 static std::string headerLocation(int req) {
