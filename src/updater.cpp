@@ -50,6 +50,7 @@
 #include <time.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <fcntl.h>
 
 namespace as5 {
 namespace updater {
@@ -139,7 +140,10 @@ static void ulog(const char* fmt, ...) {
 }
 
 static void ulogStart(const char* what) {
-    mkdir("/data/AS5", 0777);
+    if (mkdir("/data/AS5", 0755) != 0 && errno != EEXIST) {
+        const int err = errno;
+        ulog("mkdir /data/AS5: errno %d (%s)", err, strerror(err));
+    }
     {
         std::lock_guard<std::mutex> lock(g_logMutex);
         struct stat st;
@@ -427,7 +431,15 @@ static HopResult runHop(int http, const std::string& url, const char* accept, bo
                         std::vector<unsigned char>& buffer, const std::function<bool(const void*, size_t)>& sink,
                         uint64_t& contentLength, std::string& next, Failure& f, std::string& error) {
     f.host = hostOf(url);
-    int tpl = sceHttpCreateTemplate(http, USER_AGENT, ORBIS_HTTP_VERSION_1_1, 1);
+    struct Handles {
+        int tpl = -1, conn = -1, req = -1;
+        ~Handles() {
+            if (req >= 0) sceHttpDeleteRequest(req);
+            if (conn >= 0) sceHttpDeleteConnection(conn);
+            if (tpl >= 0) sceHttpDeleteTemplate(tpl);
+        }
+    } handles;
+    const int tpl = handles.tpl = sceHttpCreateTemplate(http, USER_AGENT, ORBIS_HTTP_VERSION_1_1, 1);
     if (tpl < 0) {
         f.step = "prepare request (template)";
         f.sceCode = tpl;
@@ -445,21 +457,18 @@ static HopResult runHop(int http, const std::string& url, const char* accept, bo
         if (a < 0 || h < 0)
             ulog("  request options: auto redirect off 0x%08X, header limit 0x%08X", (unsigned)a, (unsigned)h);
     }
-    int conn = sceHttpCreateConnectionWithURL(tpl, url.c_str(), true);
+    const int conn = handles.conn = sceHttpCreateConnectionWithURL(tpl, url.c_str(), true);
     if (conn < 0) {
         f.step = "prepare request (connection)";
         f.sceCode = conn;
         error = codeText("Could not open an HTTPS connection to " + f.host, conn);
-        sceHttpDeleteTemplate(tpl);
         return HOP_FAILED;
     }
-    int req = sceHttpCreateRequestWithURL(conn, ORBIS_METHOD_GET, url.c_str(), 0);
+    const int req = handles.req = sceHttpCreateRequestWithURL(conn, ORBIS_METHOD_GET, url.c_str(), 0);
     if (req < 0) {
         f.step = "prepare request";
         f.sceCode = req;
         error = codeText("Could not create the HTTPS request", req);
-        sceHttpDeleteConnection(conn);
-        sceHttpDeleteTemplate(tpl);
         return HOP_FAILED;
     }
     if (accept) sceHttpAddRequestHeader(req, "Accept", accept, 0);
@@ -499,11 +508,26 @@ static HopResult runHop(int http, const std::string& url, const char* accept, bo
             int lenType = ORBIS_HTTP_CONTENTLEN_NOT_FOUND;
             size_t length = 0;
             contentLength = 0;
-            if (sceHttpGetResponseContentLength(req, &lenType, &length) == 0 && lenType == ORBIS_HTTP_CONTENTLEN_EXIST)
+            const int lengthRc = sceHttpGetResponseContentLength(req, &lenType, &length);
+            if (lengthRc == 0 && lenType == ORBIS_HTTP_CONTENTLEN_EXIST)
                 contentLength = (uint64_t)length;
-            uint64_t received = 0;
+            if (download && contentLength <= 4) {
+                f.step = "read package length";
+                if (lengthRc < 0) f.sceCode = lengthRc;
+                error = "GitHub did not provide a valid PKG length";
+                ulog("package length: rc 0x%08X, type %d, bytes %llu", (unsigned)lengthRc, lenType,
+                     (unsigned long long)contentLength);
+                return HOP_FAILED;
+            }
+            uint64_t received = 0, reads = 0;
+            constexpr uint64_t logInterval = 1024 * 1024;
             for (;;) {
-                int count = sceHttpReadData(req, buffer.data(), (uint32_t)buffer.size());
+                const int32_t count = sceHttpReadData(req, buffer.data(), (uint32_t)buffer.size());
+                ++reads;
+                if (download && count <= 0)
+                    ulog("body end: read #%llu rc %d (0x%08X), received %llu / %llu bytes",
+                         (unsigned long long)reads, count, (unsigned)count,
+                         (unsigned long long)received, (unsigned long long)contentLength);
                 if (count < 0) {
                     f.step = "receive data";
                     f.sceCode = count;
@@ -523,19 +547,31 @@ static HopResult runHop(int http, const std::string& url, const char* accept, bo
                     }
                     break;
                 }
+                // A positive short read is data, never EOF. Bound the sink before using it.
+                if ((size_t)count > buffer.size() || (uint64_t)count > UINT64_MAX - received ||
+                    (download && received + (uint64_t)count > contentLength)) {
+                    f.step = "receive data";
+                    error = "The response exceeded the expected download size or buffer";
+                    ulog("invalid body read #%llu: %d bytes after %llu / %llu bytes",
+                         (unsigned long long)reads, count, (unsigned long long)received,
+                         (unsigned long long)contentLength);
+                    break;
+                }
                 if (!sink(buffer.data(), (size_t)count)) {
                     f.step = "write file";
                     error = "Could not save downloaded data";
                     break;
                 }
+                const uint64_t oldReceived = received;
                 received += (uint64_t)count;
                 setProgress(received, contentLength);
+                if (download && (reads == 1 || received / logInterval != oldReceived / logInterval))
+                    ulog("body progress: read #%llu returned %d, saved %llu / %llu bytes",
+                         (unsigned long long)reads, count, (unsigned long long)received,
+                         (unsigned long long)contentLength);
             }
         }
     }
-    sceHttpDeleteRequest(req);
-    sceHttpDeleteConnection(conn);
-    sceHttpDeleteTemplate(tpl);
     return result;
 }
 
@@ -817,86 +853,139 @@ static void checkWorker() {
     setRelease(label, url);
 }
 
+static std::string fileError(const char* step, const char* path, int err) {
+    return std::string("Step: ") + step + " " + path + "; errno " + std::to_string(err) + " (" + strerror(err) + ")";
+}
+
 static void downloadWorker(const std::string& url) {
     ulogStart("update download");
     ulog("package %s", withoutQuery(url).c_str());
     setState(DOWNLOADING, "Downloading update...");
-    mkdir("/data/AS5", 0777);
-    if (mkdir("/data/AS5/updates", 0777) != 0) {
-        int err = errno;
-        if (err != EEXIST) ulog("mkdir /data/AS5/updates: errno %d (%s)", err, strerror(err));
-    }
-    FILE* f = fopen(PART_PATH, "wb");
-    if (!f) {
-        int err = errno;
-        std::string detail = std::string("Step: create ") + PART_PATH + "; errno " + std::to_string(err) + " (" + strerror(err) + ")";
+    if (mkdir("/data/AS5/updates", 0755) != 0 && errno != EEXIST) {
+        const auto detail = fileError("mkdir", "/data/AS5/updates", errno);
         ulog("%s", detail.c_str());
-        setFailed("Cannot create the update file in /data/AS5/updates", detail);
+        setFailed("Cannot create the update directory", detail);
         return;
     }
+    // Discard an old partial without touching the last completed package.
+    if (unlink(PART_PATH) != 0 && errno != ENOENT) {
+        const auto detail = fileError("remove stale partial", PART_PATH, errno);
+        ulog("%s", detail.c_str());
+        setFailed("Cannot clear the previous partial update", detail);
+        return;
+    }
+    struct Partial {
+        int fd;
+        bool active;
+        ~Partial() {
+            if (fd >= 0 && close(fd) != 0) {
+                const int err = errno;
+                ulog("close %s: errno %d (%s)", PART_PATH, err, strerror(err));
+            }
+            if (active && unlink(PART_PATH) != 0 && errno != ENOENT) {
+                const int err = errno;
+                ulog("unlink %s: errno %d (%s)", PART_PATH, err, strerror(err));
+            }
+        }
+    } part{open(PART_PATH, O_CREAT | O_EXCL | O_RDWR, 0600), false};
+    if (part.fd < 0) {
+        const auto detail = fileError("create", PART_PATH, errno);
+        ulog("%s", detail.c_str());
+        setFailed("Cannot create the partial update file", detail);
+        return;
+    }
+    part.active = true;
+    const int fd = part.fd;
     std::string error, detail;
-    uint64_t length = 0;
+    uint64_t length = 0, written = 0;
     int code = 0, writeErr = 0;
     Failure fail;
     bool ok = httpGet(url, "application/octet-stream", [&](const void* p, size_t n) {
-        if (fwrite(p, 1, n, f) == n) return true;
-        writeErr = errno;
-        return false;
+        const auto* bytes = static_cast<const unsigned char*>(p);
+        while (n) {
+            const ssize_t w = write(fd, bytes, n);
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) { writeErr = w < 0 ? errno : EIO; return false; }
+            written += (uint64_t)w;
+            bytes += w;
+            n -= (size_t)w;
+        }
+        return true;
     }, length, code, error, fail, false);
-    bool closed = fclose(f) == 0;
-    int closeErr = closed ? 0 : errno;
+    auto failFile = [&](const char* step, int err) {
+        ok = false;
+        error = "Could not save or verify the downloaded package";
+        detail = fileError(step, PART_PATH, err);
+    };
     if (!ok) {
         detail = failureDetail(fail);
-        if (fail.step == "write file" && writeErr) detail += "; write errno " + std::to_string(writeErr) + " (" + strerror(writeErr) + ")";
-    } else if (!closed) {
-        ok = false;
-        error = "Could not save downloaded data";
-        detail = std::string("Step: close ") + PART_PATH + "; errno " + std::to_string(closeErr);
+        if (writeErr) detail += "; " + fileError("write", PART_PATH, writeErr);
     }
     if (ok) {
-        struct stat st;
-        long long have = stat(PART_PATH, &st) == 0 ? (long long)st.st_size : -1;
-        if (have <= 4 || (length && (uint64_t)have != length)) {
-            ok = false;
-            error = "Downloaded file size did not match the server response";
-            detail = "Step: verify size; file " + std::to_string(have) + " bytes, server said " + std::to_string(length) + " bytes";
-        } else {
-            FILE* check = fopen(PART_PATH, "rb");
-            unsigned char magic[4] = {0, 0, 0, 0};
-            size_t n = check ? fread(magic, 1, 4, check) : 0;
-            if (check) fclose(check);
-            if (n != 4 || magic[0] != 0x7f || magic[1] != 'C' || magic[2] != 'N' || magic[3] != 'T') {
+        int rc;
+        do { rc = fsync(fd); } while (rc < 0 && errno == EINTR);
+        if (rc != 0) failFile("fsync", errno);
+    }
+    if (ok) {
+        // Avoid relying on the platform's libc struct stat layout for PKG size.
+        // An independent 64-bit file offset must agree with both transport and writes.
+        const off_t have = lseek(fd, 0, SEEK_END);
+        if (have < 0) failFile("seek to end", errno);
+        else {
+            ulog("verify size: file %llu, writes %llu, server %llu bytes",
+                 (unsigned long long)have, (unsigned long long)written, (unsigned long long)length);
+            if (length <= 4 || written != length || (uint64_t)have != length) {
                 ok = false;
-                error = "The downloaded file is not a valid PS4 PKG";
-                char b[128];
-                snprintf(b, sizeof(b), "Step: verify PKG header; first bytes %02X %02X %02X %02X (expected 7F 43 4E 54)",
-                         magic[0], magic[1], magic[2], magic[3]);
-                detail = b;
+                error = "Downloaded file size did not match the server response";
+                detail = "Step: verify size; file " + std::to_string(have) + ", writes " + std::to_string(written) +
+                         ", server " + std::to_string(length) + " bytes";
             }
         }
     }
+    if (ok && lseek(fd, 0, SEEK_SET) < 0) failFile("rewind", errno);
     if (ok) {
-        remove(PACKAGE_PATH);
-        if (rename(PART_PATH, PACKAGE_PATH) != 0) {
-            int err = errno;
+        unsigned char magic[4] = {};
+        size_t n = 0;
+        while (n < sizeof(magic)) {
+            const ssize_t r = read(fd, magic + n, sizeof(magic) - n);
+            if (r < 0 && errno == EINTR) continue;
+            if (r < 0) { failFile("read PKG header", errno); break; }
+            if (r == 0) break;
+            n += (size_t)r;
+        }
+        if (ok && (n != sizeof(magic) || memcmp(magic, "\x7f" "CNT", sizeof(magic)) != 0)) {
             ok = false;
-            error = "Could not finalize the PKG file";
-            detail = std::string("Step: rename to ") + PACKAGE_PATH + "; errno " + std::to_string(err);
+            error = "The downloaded file is not a valid PS4 PKG";
+            char b[128];
+            snprintf(b, sizeof(b), "Step: verify PKG header; %u bytes: %02X %02X %02X %02X (expected 7F 43 4E 54)",
+                     (unsigned)n, magic[0], magic[1], magic[2], magic[3]);
+            detail = b;
         }
     }
-    if (!ok) {
-        remove(PART_PATH);
-        ulog("download failed: %s | %s", error.c_str(), detail.c_str());
-        setFailed(error.empty() ? "Update download failed" : error, detail);
-    } else {
-        ulog("download complete: %llu bytes saved as %s", (unsigned long long)length, PACKAGE_PATH);
-        std::lock_guard<std::mutex> lock(g_mutex);
-        g_status.state = DOWNLOADED;
-        g_status.message = "Update downloaded. Ready for installation handoff.";
-        g_status.packagePath = PACKAGE_PATH;
-        g_status.hasPackage = true;
-        g_status.detail.clear();
+    part.fd = -1;
+    if (close(fd) != 0) {
+        const int err = errno;
+        if (ok) failFile("close", err);
+        else ulog("%s", fileError("close", PART_PATH, err).c_str());
     }
+    if (ok && rename(PART_PATH, PACKAGE_PATH) != 0) {
+        ok = false;
+        error = "Could not finalize the PKG file";
+        detail = fileError("rename to", PACKAGE_PATH, errno);
+    }
+    if (!ok) {
+        ulog("download failed after %llu bytes written: %s | %s", (unsigned long long)written, error.c_str(), detail.c_str());
+        setFailed(error.empty() ? "Update download failed" : error, detail);
+        return;
+    }
+    part.active = false;
+    ulog("download complete: %llu bytes saved as %s", (unsigned long long)written, PACKAGE_PATH);
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_status.state = DOWNLOADED;
+    g_status.message = "Update downloaded. Ready for installation handoff.";
+    g_status.packagePath = PACKAGE_PATH;
+    g_status.hasPackage = true;
+    g_status.detail.clear();
 }
 
 struct Job {
