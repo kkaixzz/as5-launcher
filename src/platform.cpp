@@ -81,8 +81,8 @@ std::string dateText(int tzMin, int dst) {
 const char* nativeNote() {
     return "AS5 runs as a native homebrew app. It reads installed titles from /user/app, "
            "/user/appmeta and the system app database, and starts games through the system "
-           "launcher service. Downloads, network state, free disk space, trophies, the mic and "
-           "real power off belong to the system and are not controlled by AS5.";
+           "launcher service. The updater can check GitHub Releases and save an update PKG; "
+           "the console still controls the final package installation.";
 }
 
 } // namespace platform
