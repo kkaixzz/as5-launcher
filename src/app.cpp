@@ -1,6 +1,7 @@
 // AS5 main loop, session tracking, notifications and backgrounds.
 // made by abr@ham
 #include "app.h"
+#include "user_library.h"
 #include "ui.h"
 #include "audio.h"
 #include "input.h"
@@ -591,6 +592,7 @@ int run() {
         A.lastWall = wall;
 
         adoptLibrary();
+        mylib::onFrame();
         input::poll(t);
 
         bool dOpen = dialogIsOpen(), oOpen = oskIsOpen(), eOpen = editorIsOpen(), cOpen = ccIsOpen();
