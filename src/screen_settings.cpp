@@ -6,6 +6,7 @@
 #include "audio.h"
 #include "input.h"
 #include "platform.h"
+#include "updater.h"
 #include <stdio.h>
 #include <string.h>
 #include <algorithm>
@@ -13,11 +14,11 @@
 namespace as5 {
 
 enum { CAT_SYSTEM, CAT_ACCOUNTS, CAT_APPEARANCE, CAT_DISPLAY, CAT_SOUND, CAT_CONTROLLERS,
-       CAT_STORAGE, CAT_NETWORK, CAT_NOTIFICATIONS, CAT_ABOUT, CAT_COUNT };
+       CAT_STORAGE, CAT_NETWORK, CAT_NOTIFICATIONS, CAT_UPDATES, CAT_ABOUT, CAT_COUNT };
 static const char* CAT_NAMES[CAT_COUNT] = { "System", "Accounts", "Appearance", "Display", "Sound",
-                                            "Controllers", "Storage", "Network", "Notifications", "About AS5" };
+                                            "Controllers", "Storage", "Network", "Notifications", "Updates", "About AS5" };
 static const int CAT_ICONS[CAT_COUNT] = { ui::IC_SYSTEM, ui::IC_USER, ui::IC_PALETTE, ui::IC_DISPLAY, ui::IC_SPEAKER,
-                                          ui::IC_PAD, ui::IC_STORAGE, ui::IC_NETWORK, ui::IC_BELL, ui::IC_INFO };
+                                          ui::IC_PAD, ui::IC_STORAGE, ui::IC_NETWORK, ui::IC_BELL, ui::IC_DOWNLOAD, ui::IC_INFO };
 enum { ID_CAT = 100, ID_ROW = 200 };
 
 static Focus s_focus;
@@ -182,7 +183,7 @@ static std::vector<ui::Row> buildRows() {
         break;
     }
     case CAT_NETWORK:
-        rows.push_back(infoRow("AS5 and the network", "Offline by design", "AS5 makes no network connections: no accounts online, no ads, no telemetry."));
+        rows.push_back(infoRow("AS5 network use", "Updates only", "AS5 connects to GitHub Releases only when you check for or download an update. No accounts, ads or telemetry."));
         rows.push_back(infoRow("Connection status", "Not available", "Reading the console's network state needs system-level access that this build does not use. Check it in the console's own network settings."));
         break;
     case CAT_NOTIFICATIONS:
@@ -192,6 +193,41 @@ static std::vector<ui::Row> buildRows() {
         rows.push_back(actionRow("Send a test notification", [] { notify("This is a test notification"); }));
         rows.push_back(actionRow("Clear notification log", [] { A.notices.clear(); A.unread = 0; showToast("Notifications cleared"); }));
         break;
+    case CAT_UPDATES: {
+        updater::Status u = updater::getStatus();
+        std::string progress = u.message;
+        if (u.state == updater::DOWNLOADING && u.total > 0) {
+            char b[96];
+            snprintf(b, sizeof(b), "Downloading: %llu%% (%llu / %llu bytes)",
+                     (unsigned long long)(u.received * 100 / u.total),
+                     (unsigned long long)u.received, (unsigned long long)u.total);
+            progress = b;
+        } else if (u.state == updater::DOWNLOADING) {
+            progress = "Downloading: " + ui::bytes(u.received);
+        }
+        rows.push_back(infoRow("Installed version", std::string("AS5 ") + AS5_VERSION));
+        rows.push_back(infoRow("Update status", progress, u.version.empty() ? "" : "Release: " + u.version));
+        rows.push_back(actionRow("Check for updates", [] {
+            if (!updater::checkAsync()) showToast("An update task is already running");
+            else showToast("Checking GitHub Releases...");
+        }, "", "Checks the AS5 development release on GitHub."));
+        if (u.state == updater::AVAILABLE) {
+            rows.push_back(actionRow("Download update", [] {
+                if (!updater::downloadAsync()) showToast("Check for updates first");
+                else showToast("Downloading AS5 update...");
+            }, u.version, "Downloads the PKG into /data/AS5/updates."));
+        }
+        if (u.state == updater::DOWNLOADED && u.hasPackage) {
+            rows.push_back(actionRow("Installation handoff", [] {
+                updater::Status ready = updater::getStatus();
+                dialogOpen("AS5 update ready",
+                    "The update PKG is saved at:\n" + ready.packagePath +
+                    "\n\nThis build does not have a verified direct installer. Use your console's normal package installation flow, then reopen AS5.",
+                    { "Got it" }, [](int) {}, 0);
+            }, "Ready", "The downloaded PKG passed size and PS4 PKG-header checks."));
+        }
+        break;
+    }
     case CAT_ABOUT: {
         char fmt[64];
         snprintf(fmt, sizeof(fmt), "v%d (found v%d on disk)", STORE_VERSION, A.store.loadedVersion);
