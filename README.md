@@ -16,6 +16,24 @@ code, title discovery and title ID, so it installs as an update.
 > AS5 is an independent fan project. It is not affiliated with or endorsed by any
 > console maker, and it contains no console maker logos, fonts, sounds or artwork.
 
+## Screenshots
+
+> **Concept mockups.** These images show the planned AS5 look. They are design
+> mockups, not captures from a real PS4. Game names and artwork in them are made up;
+> on a console AS5 only shows the games that are actually installed. Real screenshots
+> will replace them once AS5 has been tested on hardware.
+
+<p align="center"><img src="docs/screenshots/as5-concept-sheet.png" width="900" alt="AS5 concept sheet"></p>
+<p align="center"><i>Concept sheet: home screen, account select and boot screen.</i></p>
+
+| | |
+|---|---|
+| <img src="docs/screenshots/boot.png" width="420" alt="Boot"><br><i>Boot: warm light, drifting dust, AS5 logo</i> | <img src="docs/screenshots/account-select.png" width="420" alt="Account select"><br><i>Account select: "Who's playing this AS5?"</i> |
+| <img src="docs/screenshots/home.png" width="420" alt="Home"><br><i>Home: Games and Media, title row, artwork, cards</i> | <img src="docs/screenshots/control-center.png" width="420" alt="Control Center"><br><i>Control Center: cards and the bottom icon bar</i> |
+| <img src="docs/screenshots/settings.png" width="420" alt="Settings"><br><i>Settings: Sound</i> | |
+
+The mockups are drawn by `tools/make_mockups.py` (Pillow), so they can be redrawn at any time.
+
 ## What you need
 
 - A PS4 that runs homebrew (jailbroken, with a homebrew package installer).
