@@ -84,3 +84,5 @@ clean-build:
 
 clean: clean-build
 	rm -f sce_sys/param.sfo
+
+# Build trigger: ensure the latest source changes receive a fresh CI package.
