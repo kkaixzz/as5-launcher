@@ -7,7 +7,7 @@ TITLE      := AS5
 #   - the in-app version label and the updater (-DAS5_VERSION_STRING, see src/version.h)
 #   - param.sfo APP_VER and VERSION: MAJOR.MINOR.PATCH -> MM.mp, e.g. 2.1.2 -> 02.12
 #   - the GitHub release title written by CI (make -s print-AS5_VERSION)
-AS5_VERSION := 2.1.6-dev
+AS5_VERSION := 2.1.7-dev
 VERSION    := $(shell echo '$(AS5_VERSION)' | sed -nE 's/^v?([0-9]+)\.([0-9])\.([0-9])([-+].*)?$$/\1 \2\3/p' | awk '{ printf "%02d.%s", $$1, $$2 }')
 ifeq ($(VERSION),)
 $(error AS5_VERSION '$(AS5_VERSION)' must be MAJOR.MINOR.PATCH with a one-digit minor and patch, e.g. 2.1.2-dev)
