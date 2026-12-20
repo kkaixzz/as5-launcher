@@ -17,9 +17,8 @@
 #include <string>
 #include "library_core.h"
 
-struct AppEntry;
-
 namespace as5 {
+struct AppEntry;
 namespace mylib {
 
 lib::Library& current();             // loads the account's file on first use and after a switch
