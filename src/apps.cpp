@@ -168,7 +168,7 @@ static bool nameLess(const AppEntry& a, const AppEntry& b) {
 
 // First folder that holds a readable param.sfo for this title.
 static std::string findMetaDir(const AppEntry& a) {
-    std::string c[4] = {
+    std::string c[5] = {
         a.metaDir,
         "/user/appmeta/" + a.id,
         "/system_data/priv/appmeta/" + a.id,
