@@ -73,7 +73,7 @@ lib::Library& current() {
     if (scanFresh()) {
         s_seenAny = true;
         s_seenGen = A.libGen;
-        if (!s_lib.games.empty()) verifyAll("library opened");
+        verifyAll("library opened");
     }
     return s_lib;
 }
@@ -163,7 +163,7 @@ void onFrame() {
     if (s_seenAny && s_seenGen == A.libGen) return;
     s_seenAny = true;
     s_seenGen = A.libGen;
-    if (scanFresh() && !L.games.empty()) verifyAll("game scan finished");
+    if (scanFresh()) verifyAll("game scan finished");
 }
 
 AppEntry* installedEntry(const std::string& titleId) {
