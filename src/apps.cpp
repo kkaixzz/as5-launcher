@@ -633,7 +633,7 @@ bool saveLibraryCache(const Library& lib) {
     // Keep the last known-good cache until at least one discovery source answers.
     if (lib.games.empty() && lib.media.empty() &&
         lib.source.find("no readable title source") == 0) {
-        printf("[AS5] preserving existing game cache: all discovery sources unavailable\\n");
+        printf("[AS5] preserving existing game cache: all discovery sources unavailable\n");
         return false;
     }
 
