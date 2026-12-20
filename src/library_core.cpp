@@ -382,10 +382,9 @@ bool writeFileAtomic(const std::string& path, const std::string& data) {
     int fl = fflush(f);
     int rc = fclose(f);
     if (w != data.size() || fl != 0 || rc != 0) { unlink(tmp.c_str()); return false; }
-    if (rename(tmp.c_str(), path.c_str()) != 0) {
-        unlink(path.c_str());   // some file systems refuse to replace on rename
-        if (rename(tmp.c_str(), path.c_str()) != 0) { unlink(tmp.c_str()); return false; }
-    }
+    // POSIX rename replaces the destination atomically. If it fails, keep
+    // the previous good file rather than unlinking the only saved copy.
+    if (rename(tmp.c_str(), path.c_str()) != 0) { unlink(tmp.c_str()); return false; }
     return true;
 }
 
