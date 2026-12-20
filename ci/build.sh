@@ -119,3 +119,14 @@ mkdir -p out
 PKG=$(ls *.pkg | head -n1)
 cp "$PKG" out/
 ls -la out
+
+echo "::group::Verify the version inside the PKG"
+# AS5_VERSION in the Makefile is the single source; APP_VER is derived from it.
+# Read the param.sfo back out of the finished PKG and fail on any mismatch.
+AS5_VERSION=$(make -s print-AS5_VERSION)
+AS5_APP_VER=$(make -s print-VERSION)
+echo "Makefile: AS5_VERSION=$AS5_VERSION  APP_VER/VERSION=$AS5_APP_VER"
+python3 ci/verify_pkg.py --sfo sce_sys/param.sfo --pkg "$PKG" --version "$AS5_VERSION" --app-ver "$AS5_APP_VER" \
+  --title-id "$(make -s print-TITLE_ID)" --content-id "$(make -s print-CONTENT_ID)"
+sha256sum "out/$PKG"
+echo "::endgroup::"

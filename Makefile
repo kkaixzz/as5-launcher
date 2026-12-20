@@ -3,7 +3,15 @@
 # Layout follows the OpenOrbis PS4 Toolchain sample Makefiles (clang + ld.lld -> create-fself -> create-gp4 -> PkgTool.Core).
 
 TITLE      := AS5
-VERSION    := 02.12
+# AS5_VERSION is the single source of truth for the version. Everything else is derived:
+#   - the in-app version label and the updater (-DAS5_VERSION_STRING, see src/version.h)
+#   - param.sfo APP_VER and VERSION: MAJOR.MINOR.PATCH -> MM.mp, e.g. 2.1.2 -> 02.12
+#   - the GitHub release title written by CI (make -s print-AS5_VERSION)
+AS5_VERSION := 2.1.2-dev
+VERSION    := $(shell echo '$(AS5_VERSION)' | sed -nE 's/^v?([0-9]+)\.([0-9])\.([0-9])([-+].*)?$$/\1 \2\3/p' | awk '{ printf "%02d.%s", $$1, $$2 }')
+ifeq ($(VERSION),)
+$(error AS5_VERSION '$(AS5_VERSION)' must be MAJOR.MINOR.PATCH with a one-digit minor and patch, e.g. 2.1.2-dev)
+endif
 TITLE_ID   := NGLN00001
 CONTENT_ID := IV0000-NGLN00001_00-NGLAUNCHER000000
 USE_SQLITE ?= 1
@@ -22,7 +30,7 @@ LD        := ld.lld
 
 CPPFILES := $(wildcard src/*.cpp)
 OBJS     := $(patsubst src/%.cpp,$(INTDIR)/%.o,$(CPPFILES))
-DEFS     :=
+DEFS     := -DAS5_VERSION_STRING='"$(AS5_VERSION)"' -DAS5_APP_VER='"$(VERSION)"'
 ifeq ($(USE_SQLITE),1)
 OBJS     += $(INTDIR)/sqlite3.o
 DEFS     += -DNGL_USE_SQLITE=1
@@ -38,6 +46,10 @@ LDFLAGS  := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr -L$(T
 PKGFILES = eboot.bin sce_sys/param.sfo sce_sys/icon0.png $(wildcard sce_sys/pic1.png) $(wildcard sce_sys/about/right.sprx) $(wildcard sce_module/*.prx) $(wildcard assets/fonts/*) $(wildcard assets/audio/*/*.wav)
 
 .PHONY: all clean clean-build force-sfo
+
+# make -s print-AS5_VERSION, print-VERSION, print-TITLE_ID, print-CONTENT_ID (used by CI)
+print-%:
+	@echo '$($*)'
 
 # Always regenerate param.sfo. Cached timestamps can otherwise leave an old APP_VER in the PKG.
 force-sfo:
@@ -72,7 +84,8 @@ eboot.bin: $(OBJS)
 	$(LD) $(OBJS) -o build/eboot.elf $(LDFLAGS)
 	$(TOOLBIN)/create-fself -in=build/eboot.elf -out=build/eboot.oelf --eboot "eboot.bin" --paid 0x3800000000000011
 
-$(INTDIR)/%.o: src/%.cpp src/*.h
+# Objects also depend on the Makefile because AS5_VERSION is compiled in.
+$(INTDIR)/%.o: src/%.cpp src/*.h Makefile
 	@mkdir -p $(INTDIR)
 	$(CXX) $(CXXFLAGS) -o $@ $<
 

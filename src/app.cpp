@@ -5,6 +5,7 @@
 #include "audio.h"
 #include "input.h"
 #include "platform.h"
+#include "version.h"
 #include <orbis/libkernel.h>
 #include <orbis/SystemService.h>
 #include <orbis/UserService.h>
@@ -20,7 +21,7 @@
 
 namespace as5 {
 
-const char* AS5_VERSION = "2.1.2-dev";
+const char* AS5_VERSION = AS5_VERSION_STRING;   // AS5_VERSION in the Makefile
 App A;
 
 static double nowSec() {
@@ -194,11 +195,38 @@ static void scanThread(bool useCache) {
     A.scanning = false;
 }
 
+// The scan opens app.db through SQLite and walks several folders. Run it on a
+// kernel thread with a 512 KiB stack: a std::thread only gets the PS4 default
+// of 64 KiB, which SQLite's parser and VM can exceed.
+static void* scanEntry(void* arg) {
+    scanThread(arg != nullptr);
+    return nullptr;
+}
+
+static bool startScan(bool useCache) {
+    OrbisPthreadAttr attr;
+    if (scePthreadAttrInit(&attr) >= 0) {
+        scePthreadAttrSetstacksize(&attr, 512 * 1024);
+        OrbisPthread th;
+        int r = scePthreadCreate(&th, &attr, scanEntry, useCache ? (void*)1 : nullptr, "AS5LibraryScan");
+        scePthreadAttrDestroy(&attr);
+        if (r >= 0) { scePthreadDetach(th); return true; }
+        printf("[AS5] library scan thread failed (0x%08X), using std::thread\n", (unsigned)r);
+    }
+    try {
+        std::thread(scanThread, useCache).detach();
+        return true;
+    } catch (...) {
+        printf("[AS5] could not start the library scan\n");
+        return false;
+    }
+}
+
 void rescanLibrary() {
     if (A.scanning.exchange(true)) return;
     A.scanDone = 0;
     A.scanTotal = 0;
-    std::thread(scanThread, false).detach();
+    if (!startScan(false)) A.scanning = false;
 }
 
 static void adoptLibrary() {
@@ -507,6 +535,7 @@ static void drawToast() {
 // ------------------------------------------------------------------ main loop
 int run() {
     setvbuf(stdout, NULL, _IONBF, 0);
+    printf("[AS5] AS5 %s (PKG APP_VER %s)\n", AS5_VERSION_STRING, AS5_APP_VER);
     A.back.assign((size_t)W * H, 0xFF000000u);
     A.cv.px = A.back.data(); A.cv.w = W; A.cv.h = H;
     if (!gfx::videoInit(W, H)) {
@@ -541,7 +570,7 @@ int run() {
     }
     audio::start();
     A.scanning = true;
-    std::thread(scanThread, true).detach();
+    if (!startScan(true)) A.scanning = false;
 
     A.now = nowSec();
     finishSession(wallTime());   // AS5 restarted after a game: record that session
