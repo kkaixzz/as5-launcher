@@ -93,6 +93,7 @@ static struct {
     std::string title, text;
     size_t maxLen = 16;
     bool shift = false;
+    bool masked = false;
     std::function<void(bool, const std::string&)> done;
     Focus focus;
     float anim = 0.0f;
@@ -105,11 +106,18 @@ void oskOpen(const std::string& title, const std::string& initial, size_t maxLen
     K.text = initial;
     K.maxLen = maxLen;
     K.shift = initial.empty();
+    K.masked = false;
     K.done = done;
     K.anim = 0.0f;
     K.focus = Focus();
     K.focus.set(100);
     audio::play(audio::SFX_MENU_OPEN);
+}
+
+void oskOpenMasked(const std::string& title, size_t maxLen,
+                   std::function<void(bool, const std::string&)> done) {
+    oskOpen(title, std::string(), maxLen, done);
+    K.masked = true;
 }
 
 bool oskIsOpen() { return K.open; }
@@ -119,7 +127,12 @@ static void oskFinish(bool ok) {
     std::function<void(bool, const std::string&)> cb = K.done;
     K.done = nullptr;
     std::string t = K.text;
+    K.text.assign(K.text.size(), '\0');
+    K.text.clear();
+    K.masked = false;
     if (cb) cb(ok, t);
+    t.assign(t.size(), '\0');
+    t.clear();
 }
 
 static void oskBackspace() {
@@ -173,7 +186,7 @@ void oskDraw() {
     ui::text(A.bold, 40, x + 64, y + 44, K.title, ui::WHITE, a);
     float fy = y + 120;
     gfx::fillRoundRect(A.cv, x + 64, fy, gw, 84, 20, ui::WHITE, a * 30 / 255);
-    std::string shown = K.text;
+    std::string shown = K.masked ? std::string(K.text.size(), '*') : K.text;
     ui::text(A.reg, 40, x + 92, fy + 16, shown, ui::WHITE, a);
     float cxp = x + 92 + A.reg.width(40, shown) + 4;
     if (((int)(A.now * 2.0)) % 2 == 0) gfx::fillRect(A.cv, (int)cxp, (int)fy + 20, 3, 46, ui::accent(), a);
