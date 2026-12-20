@@ -629,15 +629,25 @@ bool saveLibraryCache(const Library& lib) {
                  std::to_string(a.sizeBytes) + "\t" + (a.game ? "1" : "0") + "\n";
         }
     }
+    // An inaccessible scan is not evidence that the installed library is empty.
+    // Keep the last known-good cache until at least one discovery source answers.
+    if (lib.games.empty() && lib.media.empty() &&
+        lib.source.compare(0, 23, "no readable title source") == 0) {
+        printf("[AS5] preserving existing game cache: all discovery sources unavailable\\n");
+        return false;
+    }
+
     std::string tmp = std::string(CACHE_PATH) + ".tmp";
     FILE* f = fopen(tmp.c_str(), "wb");
     if (!f) return false;
     bool ok = fwrite(o.data(), 1, o.size(), f) == o.size();
     ok = (fclose(f) == 0) && ok;
     if (!ok) { unlink(tmp.c_str()); return false; }
+    // POSIX rename replaces the destination atomically. If it fails, leave the
+    // previous cache intact; never unlink the only known-good copy as a fallback.
     if (rename(tmp.c_str(), CACHE_PATH) != 0) {
-        unlink(CACHE_PATH);
-        if (rename(tmp.c_str(), CACHE_PATH) != 0) return false;
+        unlink(tmp.c_str());
+        return false;
     }
     return true;
 }
