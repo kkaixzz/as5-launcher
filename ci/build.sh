@@ -67,6 +67,26 @@ R=$(find "$OO_PS4_TOOLCHAIN" -type f -name right.sprx | head -n1 || true)
 if [ -n "$R" ]; then cp "$R" sce_sys/about/right.sprx; echo "about: $R"; fi
 echo "::endgroup::"
 
+echo "::group::OpenSSL 1.1 for PkgTool.Core"
+# PkgTool.Core is a .NET app that needs libssl 1.1; ubuntu-24.04 only ships
+# OpenSSL 3, so packaging aborts with "No usable version of libssl was found".
+# Install the Ubuntu 20.04 (focal) libssl1.1 runtime package next to OpenSSL 3.
+if ! ldconfig -p | grep -q 'libssl.so.1.1'; then
+  DEB=""
+  for BASE in http://security.ubuntu.com/ubuntu/pool/main/o/openssl http://archive.ubuntu.com/ubuntu/pool/main/o/openssl; do
+    NAME=$(curl -fsSL "$BASE/" 2>/dev/null | grep -o 'libssl1\.1_1\.1\.1f-1ubuntu2[0-9.]*_amd64\.deb' | sort -uV | tail -n1 || true)
+    if [ -n "$NAME" ] && curl -fsSL --retry 3 "$BASE/$NAME" -o /tmp/libssl1.1.deb; then DEB="$BASE/$NAME"; break; fi
+  done
+  if [ -z "$DEB" ]; then
+    DEB=http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2_amd64.deb
+    curl -fsSL --retry 3 "$DEB" -o /tmp/libssl1.1.deb
+  fi
+  echo "libssl1.1 from $DEB"
+  sudo dpkg -i /tmp/libssl1.1.deb
+fi
+ldconfig -p | grep 'libssl.so.1.1' || echo "::warning::libssl1.1 still missing; packaging may fail"
+echo "::endgroup::"
+
 echo "::group::Compile and package"
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 # Every make run is logged; on failure the compiler errors are also posted as
