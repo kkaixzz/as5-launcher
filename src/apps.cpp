@@ -171,6 +171,7 @@ static std::string findMetaDir(const AppEntry& a) {
     std::string c[4] = {
         a.metaDir,
         "/user/appmeta/" + a.id,
+        "/system_data/priv/appmeta/" + a.id,
         "/user/app/" + a.id + "/sce_sys",
         "/system_ex/app/" + a.id + "/sce_sys",
     };
@@ -221,7 +222,7 @@ void scanLibrary(Library& lib, ProgressFn fn) {
     lib.source.clear();
     lib.fromCache = false;
     lib.hidden = 0;
-    int appError = 0, metaError = 0, systemError = 0;
+    int appError = 0, metaError = 0, systemError = 0, privMetaError = 0;
 #ifdef NGL_USE_SQLITE
     int dbCount = readAppDb(all);
     if (dbCount > 0) lib.source = "app.db (" + std::to_string(dbCount) + ")";
@@ -229,13 +230,15 @@ void scanLibrary(Library& lib, ProgressFn fn) {
     int dirCount = scanTitleDirectory("/user/app", all, appError);
     int systemCount = scanTitleDirectory("/system_ex/app", all, systemError);
     int metaCount = scanTitleDirectory("/user/appmeta", all, metaError);
+    int privMetaCount = scanTitleDirectory("/system_data/priv/appmeta", all, privMetaError);
     if (dirCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/user/app (") + std::to_string(dirCount) + ")";
     if (systemCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/system_ex/app (") + std::to_string(systemCount) + ")";
     if (metaCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/user/appmeta (") + std::to_string(metaCount) + ")";
+    if (privMetaCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/system_data/priv/appmeta (") + std::to_string(privMetaCount) + ")";
     if (lib.source.empty()) {
         char diagnostic[160];
-        snprintf(diagnostic, sizeof(diagnostic), "no readable title source (app.db; /user/app errno %d; /system_ex/app errno %d; /user/appmeta errno %d)",
-                 appError, systemError, metaError);
+        snprintf(diagnostic, sizeof(diagnostic), "no readable title source (app.db; /user/app errno %d; /system_ex/app errno %d; /user/appmeta errno %d; /system_data/priv/appmeta errno %d)",
+                 appError, systemError, metaError, privMetaError);
         lib.source = diagnostic;
     }
     all.erase(std::remove_if(all.begin(), all.end(), [](const AppEntry& a) { return a.id == OWN_TITLE_ID; }), all.end());

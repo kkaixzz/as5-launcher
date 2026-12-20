@@ -88,6 +88,8 @@ ldconfig -p | grep 'libssl.so.1.1' || echo "::warning::libssl1.1 still missing; 
 echo "::endgroup::"
 
 echo "::group::Compile and package"
+# Never reuse stale eboot, GP4, PKG, or SFO outputs from a previous build.
+make clean
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 # Every make run is logged; on failure the compiler errors are also posted as
 # annotations (ci/annotate_log.py) so they can be read without the full log.

@@ -36,7 +36,10 @@ LDFLAGS  := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr -L$(T
 
 PKGFILES = eboot.bin sce_sys/param.sfo sce_sys/icon0.png $(wildcard sce_sys/pic1.png) $(wildcard sce_sys/about/right.sprx) $(wildcard sce_module/*.prx) $(wildcard assets/fonts/*) $(wildcard assets/audio/*/*.wav)
 
-.PHONY: all clean clean-build
+.PHONY: all clean clean-build force-sfo
+
+# Always regenerate param.sfo. Cached timestamps can otherwise leave an old APP_VER in the PKG.
+force-sfo:
 
 all: $(CONTENT_ID).pkg
 
@@ -49,8 +52,9 @@ pkg.gp4: eboot.bin sce_sys/param.sfo sce_sys/icon0.png
 	# which makes PkgTool.Core fail with "Sequence contains no elements".
 	python3 ci/fix_gp4.py $@
 
-sce_sys/param.sfo: Makefile
+sce_sys/param.sfo: Makefile force-sfo
 	mkdir -p sce_sys
+	rm -f $@
 	$(TOOLBIN)/PkgTool.Core sfo_new $@
 	$(TOOLBIN)/PkgTool.Core sfo_setentry $@ APP_TYPE --type Integer --maxsize 4 --value 1
 	$(TOOLBIN)/PkgTool.Core sfo_setentry $@ APP_VER --type Utf8 --maxsize 8 --value '$(VERSION)'

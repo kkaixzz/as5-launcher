@@ -56,11 +56,27 @@ Status getStatus() {
 
 static bool netInit(int& pool, int& ssl, int& http) {
     pool = ssl = http = -1;
-    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);
-    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SSL);
-    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_HTTP);
-    int r = sceNetInit();
-    if (r < 0) { printf("[AS5 updater] sceNetInit: 0x%08X\\n", (unsigned)r); return false; }
+    // Load each dependency once. Re-loading internal modules and tearing down
+    // the shared network stack from a detached worker can destabilize the app.
+    static std::once_flag modulesOnce;
+    static int moduleResult = 0;
+    std::call_once(modulesOnce, [] {
+        int n = sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);
+        int s = sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SSL);
+        int h = sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_HTTP);
+        if (n < 0 || s < 0 || h < 0) moduleResult = (n < 0 ? n : (s < 0 ? s : h));
+    });
+    if (moduleResult < 0) {
+        printf("[AS5 updater] sysmodule load failed: 0x%08X\\n", (unsigned)moduleResult);
+        return false;
+    }
+    static std::once_flag netOnce;
+    static int netResult = 0;
+    std::call_once(netOnce, [] { netResult = sceNetInit(); });
+    if (netResult < 0) {
+        printf("[AS5 updater] sceNetInit: 0x%08X\\n", (unsigned)netResult);
+        return false;
+    }
     pool = sceNetPoolCreate("AS5Updater", 4 * 1024, 0);
     if (pool < 0) { printf("[AS5 updater] sceNetPoolCreate: 0x%08X\\n", (unsigned)pool); sceNetTerm(); return false; }
     ssl = sceSslInit(SSL_POOLSIZE);
@@ -70,17 +86,12 @@ static bool netInit(int& pool, int& ssl, int& http) {
     return http >= 0;
 }
 static void netEnd(int pool, int ssl, int http) {
+    // The PS4 app shares the process network stack with other system services.
+    // Tear down only request-scoped HTTP/pool resources; do not terminate the
+    // global SSL or network modules from this detached worker.
     if (http >= 0) sceHttpTerm(http);
-    if (ssl >= 0) {
-        extern int32_t as5_ssl_term(int32_t) __asm__("sceSslTerm");
-        as5_ssl_term(ssl);
-    }
-    if (pool >= 0) {
-        sceNetPoolDestroy(pool);
-        // OpenOrbis declares sceNetTerm as void. Pair it with sceNetInit so
-        // repeated checks do not leave the network stack initialized.
-        sceNetTerm();
-    }
+    (void)ssl;
+    if (pool >= 0) sceNetPoolDestroy(pool);
 }
 
 static std::string headerLocation(int req) {
