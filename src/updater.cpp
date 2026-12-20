@@ -24,7 +24,7 @@ static const char* RELEASE_API =
     "https://api.github.com/repos/kkaixzz/as5-launcher/releases/tags/as5-rebuild-latest";
 static const char* PACKAGE_PATH = "/data/AS5/updates/AS5.pkg";
 static const char* PART_PATH = "/data/AS5/updates/AS5.pkg.part";
-static const char* CURRENT_VERSION = "2.1.1-dev";
+static const char* CURRENT_VERSION = "2.1.2-dev";
 
 static std::mutex g_mutex;
 static std::atomic<bool> g_busy(false);
