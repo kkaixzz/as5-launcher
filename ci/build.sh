@@ -10,6 +10,16 @@ clang --version
 ld.lld --version
 echo "::endgroup::"
 
+echo "::group::Host self-checks for the user game library (tests/library_tests.cpp)"
+# Builds the console-independent library code (validators, duplicate handling,
+# per-account files, save/load round trip, JSON reader) for this PC and runs it.
+# Any failed check stops the build before the PKG is made.
+mkdir -p build/hosttest
+clang++ -std=gnu++17 -O1 -Wall -Wextra -Isrc -o build/hosttest/library_tests \
+  tests/library_tests.cpp src/library_core.cpp src/json_mini.cpp
+(cd build/hosttest && ./library_tests)
+echo "::endgroup::"
+
 echo "::group::Download OpenOrbis PS4 Toolchain (latest release)"
 TCDIR="$HOME/oo-toolchain"
 rm -rf "$TCDIR"; mkdir -p "$TCDIR"
