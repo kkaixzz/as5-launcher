@@ -69,12 +69,27 @@ echo "::endgroup::"
 
 echo "::group::Compile and package"
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
-if [ "$SQLITE_OK" = "1" ] && make USE_SQLITE=1; then
+# Every make run is logged; on failure the compiler errors are also posted as
+# annotations (ci/annotate_log.py) so they can be read without the full log.
+run_make() {
+  local log="$1"; shift
+  set +e
+  make "$@" 2>&1 | tee "$log"
+  local rc=${PIPESTATUS[0]}
+  set -e
+  if [ "$rc" != "0" ]; then python3 ci/annotate_log.py "$log" "make $*" || true; fi
+  return "$rc"
+}
+if [ "$SQLITE_OK" = "1" ] && run_make /tmp/make-sqlite.log USE_SQLITE=1; then
   echo "Built WITH app.db (SQLite) support"
 else
   echo "::warning::Build with SQLite failed or SQLite unavailable - rebuilding without app.db support (folder scan only)"
   make clean-build
-  make USE_SQLITE=0
+  if ! run_make /tmp/make-nosqlite.log USE_SQLITE=0; then
+    echo "Retrying with -k to list every failing file"
+    run_make /tmp/make-all-errors.log -k USE_SQLITE=0 || true
+    exit 2
+  fi
 fi
 echo "::endgroup::"
 
