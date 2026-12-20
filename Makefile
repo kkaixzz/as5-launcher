@@ -12,6 +12,12 @@ VERSION    := $(shell echo '$(AS5_VERSION)' | sed -nE 's/^v?([0-9]+)\.([0-9])\.(
 ifeq ($(VERSION),)
 $(error AS5_VERSION '$(AS5_VERSION)' must be MAJOR.MINOR.PATCH with a one-digit minor and patch, e.g. 2.1.2-dev)
 endif
+# Source commit compiled into the app (Settings > About, /data/AS5/detect.log) so a
+# PKG on the console can be matched to its commit: GITHUB_SHA in CI, else git.
+AS5_COMMIT := $(shell sha="$${GITHUB_SHA:-$$(git rev-parse HEAD 2>/dev/null)}"; echo "$$sha" | tr -cd '0-9a-f' | cut -c1-12)
+ifeq ($(AS5_COMMIT),)
+AS5_COMMIT := unknown
+endif
 TITLE_ID   := NGLN00001
 CONTENT_ID := IV0000-NGLN00001_00-NGLAUNCHER000000
 USE_SQLITE ?= 1
@@ -30,7 +36,7 @@ LD        := ld.lld
 
 CPPFILES := $(wildcard src/*.cpp)
 OBJS     := $(patsubst src/%.cpp,$(INTDIR)/%.o,$(CPPFILES))
-DEFS     := -DAS5_VERSION_STRING='"$(AS5_VERSION)"' -DAS5_APP_VER='"$(VERSION)"'
+DEFS     := -DAS5_VERSION_STRING='"$(AS5_VERSION)"' -DAS5_APP_VER='"$(VERSION)"' -DAS5_BUILD_COMMIT='"$(AS5_COMMIT)"'
 ifeq ($(USE_SQLITE),1)
 OBJS     += $(INTDIR)/sqlite3.o
 DEFS     += -DNGL_USE_SQLITE=1
@@ -47,7 +53,7 @@ PKGFILES = eboot.bin sce_sys/param.sfo sce_sys/icon0.png $(wildcard sce_sys/pic1
 
 .PHONY: all clean clean-build force-sfo
 
-# make -s print-AS5_VERSION, print-VERSION, print-TITLE_ID, print-CONTENT_ID (used by CI)
+# make -s print-AS5_VERSION, print-VERSION, print-TITLE_ID, print-CONTENT_ID, print-AS5_COMMIT (used by CI)
 print-%:
 	@echo '$($*)'
 

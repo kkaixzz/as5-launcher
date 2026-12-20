@@ -3,6 +3,7 @@
 // AS5 never bundles or invents games. Art is read from the console at runtime.
 #include <stdint.h>
 #include <string>
+#include <utility>
 #include <vector>
 #include "gfx.h"
 
@@ -26,6 +27,9 @@ struct Library {
     unsigned long long totalBytes = 0;
     bool fromCache = false;
     int hidden = 0;        // patches and add-ons skipped
+    // Detection report of the scan that produced this list: one {place, result}
+    // pair per source (Settings > Storage). The full report is /data/AS5/detect.log.
+    std::vector<std::pair<std::string, std::string>> report;
 };
 
 typedef void (*ProgressFn)(int done, int total);

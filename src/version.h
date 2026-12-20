@@ -8,3 +8,9 @@
 #ifndef AS5_APP_VER
 #error "AS5_APP_VER is not defined: build AS5 with its Makefile"
 #endif
+// Git commit the PKG was built from (Makefile AS5_COMMIT). Shown in Settings >
+// About and in /data/AS5/detect.log, so a PKG on the console can be matched to
+// the exact source and CI run it came from.
+#ifndef AS5_BUILD_COMMIT
+#define AS5_BUILD_COMMIT "unknown"
+#endif

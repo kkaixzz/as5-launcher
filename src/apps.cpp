@@ -8,11 +8,16 @@
 // Titles are merged by title ID. Name, CATEGORY and APP_VER come from param.sfo
 // when it can be read, otherwise from app.db. Patches, add-ons, save data and
 // system apps are hidden; non-game apps (media, mini apps) go to the apps list.
+// Every scan writes a detection report to /data/AS5/detect.log and keeps a
+// per-source summary in Library::report (Settings > Storage).
 #include "apps.h"
+#include "version.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdarg.h>
 #include <string.h>
 #include <ctype.h>
+#include <time.h>
 #include <dirent.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -28,6 +33,37 @@ static const char* CACHE_PATH = "/data/AS5/library.cache";
 // 3: game/app classification and the external metadata paths changed, so lists
 // cached by older builds are discarded instead of being shown.
 static const int CACHE_VERSION = 3;
+
+// ---- detection report ----
+// Only paths, error codes, counts, categories and title IDs are recorded: no
+// account names, user IDs or other profile data. Per-user app.db tables are
+// written as tbl_appbrowse_<user N> instead of their real (user ID) names.
+// Everything here runs on the library scan thread only.
+static const char* DETECT_LOG = "/data/AS5/detect.log";
+static std::string s_log;
+static std::vector<std::pair<std::string, std::string>> s_summary;
+static std::string s_cacheNote = "not read in this session (only read at start-up)";
+
+static void dlog(const char* fmt, ...) {
+    char b[640];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof(b), fmt, ap);
+    va_end(ap);
+    printf("[AS5 detect] %s\n", b);
+    if (s_log.size() < 512 * 1024) { s_log += b; s_log += '\n'; }
+}
+
+static void summary(const std::string& place, const std::string& result) {
+    s_summary.push_back(std::make_pair(place, result));
+    dlog("%s: %s", place.c_str(), result.c_str());
+}
+
+static std::string errText(int err) {
+    char b[128];
+    snprintf(b, sizeof(b), "errno %d (%s)", err, strerror(err));
+    return b;
+}
 
 static bool fileExists(const std::string& p) { return access(p.c_str(), F_OK) == 0; }
 
@@ -131,7 +167,31 @@ static AppEntry& addOrUpdate(std::vector<AppEntry>& v, const std::string& id, co
     return v.back();
 }
 
+// What this process can see at "/". A process confined to its own sandbox
+// usually sees only a few entries (app0, dev, ...); a process with full
+// filesystem access also sees system, system_data, user and mnt.
+static void logRoot() {
+    DIR* d = opendir("/");
+    if (!d) {
+        int err = errno;
+        summary("Root folder /", "cannot list: " + errText(err));
+        return;
+    }
+    std::string names;
+    int n = 0;
+    struct dirent* e;
+    while ((e = readdir(d)) != nullptr) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (n < 40) { if (!names.empty()) names += ' '; names += e->d_name; }
+        n++;
+    }
+    closedir(d);
+    summary("Root folder /", std::to_string(n) + " entries: " + (names.empty() ? std::string("(none)") : names));
+}
+
 #ifdef NGL_USE_SQLITE
+static const char* APP_DB = "/system_data/priv/mms/app.db";
+
 static bool safeIdentifier(const std::string& s) {
     if (s.empty() || s.size() > 64) return false;
     for (char c : s) if (!isalnum((unsigned char)c) && c != '_') return false;
@@ -164,6 +224,8 @@ static std::vector<std::string> tableColumns(sqlite3* db, const std::string& tab
             const unsigned char* n = sqlite3_column_text(st, 1);
             cols.push_back(n ? std::string((const char*)n) : std::string());
         }
+    } else {
+        dlog("PRAGMA table_info failed: %s", sqlite3_errmsg(db));
     }
     sqlite3_finalize(st);
     return cols;
@@ -175,61 +237,130 @@ static int findColumn(const std::vector<std::string>& cols, const char* name) {
     return -1;
 }
 
-// Reads every tbl_appbrowse table (one per user on most firmwares) and merges
-// the rows by title ID. Returns the number of distinct titles added.
-static int readAppDb(std::vector<AppEntry>& out, std::map<std::string, unsigned long long>& dbSize) {
-    sqlite3* db = nullptr;
-    int rc = sqlite3_open_v2("file:/system_data/priv/mms/app.db?immutable=1", &db,
-                             SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nullptr);
-    if (rc != SQLITE_OK) {
-        if (db) sqlite3_close(db);
-        printf("[AS5] app.db not readable (%d)\n", rc);
-        return 0;
+// Reads the first 100 bytes of app.db directly, so the report shows whether the
+// file can be reached at all (and the errno if not) before SQLite is involved,
+// and whether it is in WAL mode (this build's SQLite omits WAL support).
+static void probeAppDbFile() {
+    FILE* f = fopen(APP_DB, "rb");
+    if (!f) {
+        int err = errno;
+        summary("app.db file", "cannot open " + std::string(APP_DB) + ": " + errText(err));
+        return;
     }
+    unsigned char h[100];
+    memset(h, 0, sizeof(h));
+    size_t n = fread(h, 1, sizeof(h), f);
+    long size = -1;
+    if (fseek(f, 0, SEEK_END) == 0) size = ftell(f);
+    fclose(f);
+    char b[200];
+    if (n < 100 || memcmp(h, "SQLite format 3", 16) != 0)
+        snprintf(b, sizeof(b), "readable, %ld bytes, but no SQLite 3 header (%u bytes read)", size, (unsigned)n);
+    else
+        snprintf(b, sizeof(b), "readable, %ld bytes, SQLite 3, %s journal (header bytes 18/19 = %u/%u)", size,
+                 (h[18] == 2 || h[19] == 2) ? "WAL" : "rollback", (unsigned)h[18], (unsigned)h[19]);
+    summary("app.db file", b);
+}
+
+// Opens app.db read-only and lists its tbl_appbrowse tables. Tries the
+// immutable URI first (no locks, no journal), then a plain read-only open.
+// SQLite opens lazily, so a database only counts as open once the table list
+// query has really read it.
+static sqlite3* openAppDb(std::vector<std::string>& tables) {
+    struct Try { const char* label; const char* path; int flags; };
+    const Try tries[2] = {
+        { "immutable", "file:/system_data/priv/mms/app.db?immutable=1", SQLITE_OPEN_READONLY | SQLITE_OPEN_URI },
+        { "read-only", "/system_data/priv/mms/app.db", SQLITE_OPEN_READONLY },
+    };
     // PS4 firmware commonly exposes the primary table as exactly
     // tbl_appbrowse (not tbl_appbrowse_*). Also accept firmware-suffixed variants.
-    std::vector<std::string> tables;
-    sqlite3_stmt* st = nullptr;
     const char* tableSql =
         "SELECT name FROM sqlite_master WHERE type='table' "
         "AND (name='tbl_appbrowse' OR name LIKE 'tbl_appbrowse_%') "
         "ORDER BY CASE WHEN name='tbl_appbrowse' THEN 0 ELSE 1 END";
-    if (sqlite3_prepare_v2(db, tableSql, -1, &st, nullptr) == SQLITE_OK) {
-        while (sqlite3_step(st) == SQLITE_ROW) {
-            const unsigned char* t = sqlite3_column_text(st, 0);
-            if (t) tables.push_back((const char*)t);
+    for (const Try& t : tries) {
+        std::string place = std::string("app.db open (") + t.label + ")";
+        sqlite3* db = nullptr;
+        int rc = sqlite3_open_v2(t.path, &db, t.flags, nullptr);
+        if (rc != SQLITE_OK) {
+            summary(place, "failed: rc " + std::to_string(rc) + " " + (db ? sqlite3_errmsg(db) : sqlite3_errstr(rc)));
+            if (db) sqlite3_close(db);
+            continue;
         }
-    } else {
-        printf("[AS5 db] table list failed: %s\n", sqlite3_errmsg(db));
+        sqlite3_stmt* st = nullptr;
+        rc = sqlite3_prepare_v2(db, tableSql, -1, &st, nullptr);
+        if (rc != SQLITE_OK) {
+            summary(place, "opened, but reading the table list failed: rc " + std::to_string(rc) + " " + sqlite3_errmsg(db));
+            sqlite3_finalize(st);
+            sqlite3_close(db);
+            continue;
+        }
+        tables.clear();
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+            const unsigned char* n = sqlite3_column_text(st, 0);
+            if (n) tables.push_back((const char*)n);
+        }
+        std::string stepErr = rc == SQLITE_DONE ? std::string() : std::string(sqlite3_errmsg(db));
+        int stepRc = rc;
+        sqlite3_finalize(st);
+        if (stepRc != SQLITE_DONE) {
+            summary(place, "opened, but the table list stopped: rc " + std::to_string(stepRc) + " " + stepErr);
+            sqlite3_close(db);
+            continue;
+        }
+        int allTables = -1;
+        st = nullptr;
+        if (sqlite3_prepare_v2(db, "SELECT count(*) FROM sqlite_master WHERE type='table'", -1, &st, nullptr) == SQLITE_OK &&
+            sqlite3_step(st) == SQLITE_ROW)
+            allTables = sqlite3_column_int(st, 0);
+        sqlite3_finalize(st);
+        summary(place, "ok: " + std::to_string(tables.size()) + " tbl_appbrowse table(s) among " +
+                       std::to_string(allTables) + " tables");
+        return db;
     }
-    sqlite3_finalize(st);
+    return nullptr;
+}
+
+// Reads every tbl_appbrowse table (one per user on most firmwares) and merges
+// the rows by title ID. Returns the number of distinct titles added.
+static int readAppDb(std::vector<AppEntry>& out, std::map<std::string, unsigned long long>& dbSize) {
+    probeAppDbFile();
+    std::vector<std::string> tables;
+    sqlite3* db = openAppDb(tables);
+    if (!db) return 0;
     size_t before = out.size();
+    int userTable = 0, logged = 0;
     for (const auto& t : tables) {
-        if (!safeIdentifier(t)) continue;
+        std::string shown = t == "tbl_appbrowse" ? t : "tbl_appbrowse_<user " + std::to_string(++userTable) + ">";
+        if (!safeIdentifier(t)) { summary(shown, "skipped: unexpected characters in the table name"); continue; }
         std::vector<std::string> cols = tableColumns(db, t);
         int cId = findColumn(cols, "titleId");
-        if (cId < 0) { printf("[AS5 db] %s: no titleId column, skipped\n", t.c_str()); continue; }
+        if (cId < 0) { summary(shown, std::to_string(cols.size()) + " columns, no titleId column: skipped"); continue; }
         // Fixed result order: titleId, titleName, metaDataPath, category, contentSize.
         // A column this schema lacks is selected as NULL.
+        static const char* names[5] = { "titleId", "titleName", "metaDataPath", "category", "contentSize" };
         const int wanted[5] = { cId, findColumn(cols, "titleName"), findColumn(cols, "metaDataPath"),
                                 findColumn(cols, "category"), findColumn(cols, "contentSize") };
+        std::string colNote;
+        for (int i = 1; i < 5; i++) colNote += std::string(i > 1 ? ", " : "") + names[i] + (wanted[i] >= 0 ? " yes" : " missing");
         std::string q = "SELECT ";
         for (int i = 0; i < 5; i++) {
             if (i) q += ", ";
             q += wanted[i] >= 0 ? "\"" + cols[wanted[i]] + "\"" : std::string("NULL");
         }
         q += " FROM \"" + t + "\"";
-        st = nullptr;
+        sqlite3_stmt* st = nullptr;
         if (sqlite3_prepare_v2(db, q.c_str(), -1, &st, nullptr) != SQLITE_OK) {
-            printf("[AS5 db] %s: query failed: %s\n", t.c_str(), sqlite3_errmsg(db));
+            summary(shown, "query failed: " + std::string(sqlite3_errmsg(db)));
             sqlite3_finalize(st);
             continue;
         }
-        int rows = 0, valid = 0;
+        int rows = 0, valid = 0, badId = 0, rc;
+        std::map<std::string, int> cats;
         while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
             rows++;
             std::string id = dbText(st, 0, true);
-            if (!validTitleId(id.c_str())) continue;   // NULL, numeric or malformed IDs
+            if (!validTitleId(id.c_str())) { badId++; continue; }   // NULL, numeric or malformed IDs
             std::string meta = dbText(st, 2, true);
             if (meta.empty() || meta[0] != '/' || meta.size() > 255) meta.clear();
             while (meta.size() > 1 && meta.back() == '/') meta.pop_back();
@@ -238,15 +369,22 @@ static int readAppDb(std::vector<AppEntry>& out, std::map<std::string, unsigned 
             bool catOk = !cat.empty() && cat.size() <= 4;
             for (char c : cat) if (!isalnum((unsigned char)c)) catOk = false;
             if (a.category.empty() && catOk) a.category = cat;   // param.sfo still wins later
+            cats[catOk ? cat : std::string("none")]++;
             if (sqlite3_column_type(st, 4) == SQLITE_INTEGER) {
                 long long s = sqlite3_column_int64(st, 4);
                 if (s > 0 && dbSize[id] == 0) dbSize[id] = (unsigned long long)s;
             }
             valid++;
+            if (logged < 400) { logged++; dlog("  db %s: %s category=%s", shown.c_str(), id.c_str(), catOk ? cat.c_str() : "none"); }
         }
-        if (rc != SQLITE_DONE) printf("[AS5 db] %s: read stopped early (%d)\n", t.c_str(), rc);
+        std::string stepNote;
+        if (rc != SQLITE_DONE) stepNote = "; read stopped early: rc " + std::to_string(rc) + " " + sqlite3_errmsg(db);
         sqlite3_finalize(st);
-        printf("[AS5 db] %s: %d rows, %d with a valid title ID\n", t.c_str(), rows, valid);
+        std::string catNote;
+        for (const auto& kv : cats) catNote += (catNote.empty() ? "" : " ") + kv.first + "=" + std::to_string(kv.second);
+        summary(shown, std::to_string(cols.size()) + " columns (" + colNote + "); " + std::to_string(rows) + " rows, " +
+                       std::to_string(valid) + " valid title IDs, " + std::to_string(badId) + " empty or invalid IDs" +
+                       (catNote.empty() ? std::string() : "; categories: " + catNote) + stepNote);
     }
     sqlite3_close(db);
     return (int)(out.size() - before);
@@ -307,27 +445,74 @@ static void finish(Library& lib, std::vector<AppEntry>& all) {
     }
 }
 
-static int scanTitleDirectory(const char* path, std::vector<AppEntry>& all, int& openError) {
+// Lists the title-ID folders in one directory. stat() and opendir() results are
+// reported separately: ENOENT from stat means the path does not exist in this
+// process's view of the filesystem; EACCES or EPERM means it exists but is denied.
+static int scanTitleDirectory(const char* path, std::vector<AppEntry>& all, int& openError, bool optional = false) {
+    std::string statNote;
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        int err = errno;
+        statNote = "stat " + errText(err) + "; ";
+    } else if (!S_ISDIR(st.st_mode)) {
+        statNote = "exists but is not a folder; ";
+    }
     DIR* d = opendir(path);
     if (!d) {
         int err = errno;
         if (!openError) openError = err;
-        printf("[AS5 scan] opendir %s failed: errno=%d (%s)\n", path, err, strerror(err));
+        summary(path, std::string(optional ? "optional; " : "") + statNote + "opendir " + errText(err));
         return 0;
     }
-    int count = 0;
+    int count = 0, other = 0;
+    std::string samples;
     struct dirent* e;
     while ((e = readdir(d)) != nullptr) {
-        if (!validTitleId(e->d_name)) continue;
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (!validTitleId(e->d_name)) {
+            if (other < 5) { if (!samples.empty()) samples += ' '; samples += e->d_name; }
+            other++;
+            continue;
+        }
         addOrUpdate(all, e->d_name, std::string(), std::string());
         count++;
     }
     closedir(d);
-    printf("[AS5 scan] %s: %d title-ID folders\n", path, count);
+    std::string result = statNote + std::to_string(count) + " title-ID folders, " + std::to_string(other) + " other entries";
+    if (!samples.empty()) result += " (e.g. " + samples + ")";
+    summary(path, result);
     return count;
 }
 
+// Writes the report collected by this scan to /data/AS5/detect.log.
+// Returns "" on success, otherwise why it could not be written.
+static std::string writeDetectLog() {
+    mkdir("/data/AS5", 0777);   // normally exists already; errors are reported below
+    FILE* f = fopen(DETECT_LOG, "wb");
+    if (!f) { int err = errno; return "could not write " + std::string(DETECT_LOG) + ": " + errText(err); }
+    bool ok = fwrite(s_log.data(), 1, s_log.size(), f) == s_log.size();
+    ok = (fclose(f) == 0) && ok;
+    if (!ok) return "could not finish writing " + std::string(DETECT_LOG);
+    return std::string();
+}
+
 void scanLibrary(Library& lib, ProgressFn fn) {
+    s_log.clear();
+    s_summary.clear();
+    char ts[40] = "time unknown";
+    time_t now = time(nullptr);
+    struct tm tmv;
+    if (gmtime_r(&now, &tmv)) strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S UTC", &tmv);
+    dlog("AS5 detection report, scan started %s", ts);
+    summary("Build", std::string("AS5 ") + AS5_VERSION_STRING + " (APP_VER " + AS5_APP_VER + "), commit " + AS5_BUILD_COMMIT +
+#ifdef NGL_USE_SQLITE
+            ", app.db support on"
+#else
+            ", app.db support OFF (built with USE_SQLITE=0)"
+#endif
+    );
+    logRoot();
+
     std::vector<AppEntry> all;
     std::map<std::string, unsigned long long> dbSize;
     lib.source.clear();
@@ -342,13 +527,13 @@ void scanLibrary(Library& lib, ProgressFn fn) {
     int dirCount = scanTitleDirectory("/user/app", all, appError);
     int systemCount = scanTitleDirectory("/system_ex/app", all, systemError);
     int metaCount = scanTitleDirectory("/user/appmeta", all, metaError);
-    metaCount += scanTitleDirectory("/user/appmeta/external", all, optionalError);
+    metaCount += scanTitleDirectory("/user/appmeta/external", all, optionalError, true);
     int privMetaCount = scanTitleDirectory("/system_data/priv/appmeta", all, privMetaError);
-    privMetaCount += scanTitleDirectory("/system_data/priv/appmeta/external", all, optionalError);
-    int extCount = scanTitleDirectory("/mnt/ext0/user/app", all, extError);
-    int extMetaCount = scanTitleDirectory("/mnt/ext0/user/appmeta", all, extMetaError);
-    printf("[AS5 scan] source totals: app.db=%d user/app=%d system_ex/app=%d user/appmeta=%d priv/appmeta=%d ext0/app=%d ext0/appmeta=%d unique=%zu\n",
-           dbCount, dirCount, systemCount, metaCount, privMetaCount, extCount, extMetaCount, all.size());
+    privMetaCount += scanTitleDirectory("/system_data/priv/appmeta/external", all, optionalError, true);
+    int extCount = scanTitleDirectory("/mnt/ext0/user/app", all, extError, true);
+    int extMetaCount = scanTitleDirectory("/mnt/ext0/user/appmeta", all, extMetaError, true);
+    dlog("source totals: app.db=%d user/app=%d system_ex/app=%d user/appmeta=%d priv/appmeta=%d ext0/app=%d ext0/appmeta=%d unique=%d",
+         dbCount, dirCount, systemCount, metaCount, privMetaCount, extCount, extMetaCount, (int)all.size());
     if (dirCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/user/app (") + std::to_string(dirCount) + ")";
     if (systemCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/system_ex/app (") + std::to_string(systemCount) + ")";
     if (metaCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/user/appmeta (") + std::to_string(metaCount) + ")";
@@ -360,17 +545,24 @@ void scanLibrary(Library& lib, ProgressFn fn) {
                  appError, systemError, metaError, privMetaError, extError ? extError : extMetaError);
         lib.source = diagnostic;
     }
+    size_t withOwn = all.size();
     all.erase(std::remove_if(all.begin(), all.end(), [](const AppEntry& a) { return a.id == OWN_TITLE_ID; }), all.end());
-    printf("[AS5 scan] unique title IDs before metadata filtering: %zu\n", all.size());
+    if (all.size() != withOwn) dlog("%s (AS5 itself) skipped", OWN_TITLE_ID);
+    dlog("unique title IDs before metadata filtering: %d", (int)all.size());
 
     std::vector<AppEntry> keep;
     int total = (int)all.size();
-    int sfoRead = 0, gameCount = 0, appCount = 0;
+    int sfoRead = 0, noSfo = 0, badSfo = 0, gameCount = 0, appCount = 0;
     for (int i = 0; i < total; i++) {
         AppEntry& a = all[i];
         a.metaDir = findMetaDir(a);
+        std::string sfoPath = a.metaDir + "/param.sfo";
         std::vector<uint8_t> sfo;
-        if (readSmallFile(a.metaDir + "/param.sfo", sfo, 1 << 20)) {
+        const char* sfoNote = "param.sfo ok";
+        if (!fileExists(sfoPath)) { sfoNote = "no param.sfo in any metadata folder"; noSfo++; }
+        else if (!readSmallFile(sfoPath, sfo, 1 << 20)) { sfoNote = "param.sfo not readable"; badSfo++; }
+        else if (sfo.size() < 20 || rd32(sfo, 0) != 0x46535000u) { sfoNote = "param.sfo has no PSF header"; badSfo++; }
+        else {
             // Only replace what app.db gave us when param.sfo really has a value.
             std::string t = sfoGet(sfo, "TITLE");
             if (!t.empty()) a.name = t;
@@ -378,10 +570,16 @@ void scanLibrary(Library& lib, ProgressFn fn) {
             if (!c.empty()) a.category = c;
             std::string v = sfoGet(sfo, "APP_VER");
             if (!v.empty()) a.version = v;
+            if (t.empty() && c.empty()) sfoNote = "param.sfo has no TITLE or CATEGORY";
             sfoRead++;
         }
         if (fn) fn(i + 1, total);
-        if (hiddenCategory(a.category)) { lib.hidden++; continue; }
+        bool logIt = i < 400;
+        if (hiddenCategory(a.category)) {
+            lib.hidden++;
+            if (logIt) dlog("  %s: hidden, category %s; %s (%s)", a.id.c_str(), a.category.c_str(), sfoNote, a.metaDir.c_str());
+            continue;
+        }
         if (a.name.empty()) a.name = a.id;
         a.game = looksLikeGame(a.id) && !nonGameCategory(a.category);
         a.sizeBytes = fileSize("/user/app/" + a.id + "/app.pkg") + fileSize("/user/app/" + a.id + "/patch.pkg") +
@@ -392,12 +590,23 @@ void scanLibrary(Library& lib, ProgressFn fn) {
         }
         pickArt(a);
         if (!a.iconPath.empty()) gfx::loadImage(a.iconPath.c_str(), a.icon, 256);
+        if (logIt) dlog("  %s: listed as %s, category %s, APP_VER %s, icon %s; %s (%s)", a.id.c_str(),
+                        a.game ? "game" : (looksLikeGame(a.id) ? "app (non-game category)" : "app (not a game title ID prefix)"),
+                        a.category.empty() ? "unknown" : a.category.c_str(), a.version.empty() ? "unknown" : a.version.c_str(),
+                        a.icon.ok() ? "yes" : "no", sfoNote, a.metaDir.c_str());
         if (a.game) gameCount++; else appCount++;
         keep.push_back(std::move(a));
     }
-    printf("[AS5 scan] result: %d games, %d apps, %d hidden, param.sfo read for %d of %d\n",
-           gameCount, appCount, lib.hidden, sfoRead, total);
+    char res[200];
+    snprintf(res, sizeof(res), "%d games, %d apps, %d hidden (patches, add-ons, system apps); param.sfo read for %d of %d titles (%d missing, %d unreadable)",
+             gameCount, appCount, lib.hidden, sfoRead, total, noSfo, badSfo);
+    summary("Result", res);
+    summary("Library cache", s_cacheNote);
     finish(lib, keep);
+    std::string werr = writeDetectLog();
+    if (!werr.empty()) summary("Report file", werr);
+    else s_summary.push_back(std::make_pair(std::string("Report file"), std::string(DETECT_LOG)));
+    lib.report = s_summary;
 }
 
 // ---- cache: one line per title, fields separated by TAB ----
@@ -444,9 +653,14 @@ static std::vector<std::string> splitTabs(const std::string& s) {
     return out;
 }
 
+// Runs on the scan thread right before scanLibrary(); the outcome is recorded
+// in the detection report of that scan ("Library cache").
 bool loadLibraryCache(Library& lib, ProgressFn fn) {
     std::vector<uint8_t> data;
-    if (!readSmallFile(CACHE_PATH, data, 4 << 20)) return false;
+    if (!readSmallFile(CACHE_PATH, data, 4 << 20)) {
+        s_cacheNote = "no cache at start-up (first start, deleted or unreadable); the list came from the scan only";
+        return false;
+    }
     std::vector<std::string> lines;
     std::string cur;
     for (uint8_t c : data) {
@@ -454,16 +668,20 @@ bool loadLibraryCache(Library& lib, ProgressFn fn) {
         else if (c != '\r') cur += (char)c;
     }
     if (!cur.empty()) lines.push_back(cur);
-    if (lines.empty()) return false;
+    if (lines.empty()) { s_cacheNote = "empty cache file ignored"; return false; }
     std::vector<std::string> head = splitTabs(lines[0]);
-    if (head.size() < 2 || head[0] != "as5-library" || atoi(head[1].c_str()) != CACHE_VERSION) return false;
+    if (head.size() < 2 || head[0] != "as5-library" || atoi(head[1].c_str()) != CACHE_VERSION) {
+        s_cacheNote = "cache from another AS5 version ignored (found " + (head.size() > 1 ? head[1] : std::string("?")) +
+                      ", this build uses " + std::to_string(CACHE_VERSION) + ")";
+        return false;
+    }
     std::vector<AppEntry> all;
-    int total = (int)lines.size() - 1;
+    int total = (int)lines.size() - 1, dropped = 0;
     for (int i = 1; i < (int)lines.size(); i++) {
         std::vector<std::string> f = splitTabs(lines[i]);
-        if (f.size() < 9 || !validTitleId(f[0].c_str())) continue;
+        if (f.size() < 9 || !validTitleId(f[0].c_str())) { dropped++; continue; }
         if (!fileExists("/user/app/" + f[0]) && !fileExists("/mnt/ext0/user/app/" + f[0]) &&
-            !fileExists(f[4] + "/param.sfo")) continue;   // uninstalled since
+            !fileExists(f[4] + "/param.sfo")) { dropped++; continue; }   // uninstalled since
         AppEntry a;
         a.id = f[0]; a.name = f[1]; a.category = f[2]; a.version = f[3];
         a.metaDir = f[4]; a.iconPath = f[5]; a.bgPath = f[6];
@@ -473,6 +691,8 @@ bool loadLibraryCache(Library& lib, ProgressFn fn) {
         all.push_back(std::move(a));
         if (fn) fn(i, total);
     }
+    s_cacheNote = "shown at start-up with " + std::to_string(all.size()) + " titles (" + std::to_string(dropped) +
+                  " cached entries no longer found), then replaced by this scan";
     lib.source = (head.size() > 2 ? head[2] : std::string("cache")) + " (cached)";
     lib.hidden = head.size() > 3 ? atoi(head[3].c_str()) : 0;
     lib.fromCache = true;

@@ -7,6 +7,7 @@
 #include "input.h"
 #include "platform.h"
 #include "updater.h"
+#include "version.h"
 #include <stdio.h>
 #include <string.h>
 #include <algorithm>
@@ -155,6 +156,16 @@ static std::vector<ui::Row> buildRows() {
         rows.push_back(actionRow("Rebuild game list", [] { rescanLibrary(); showToast("Reading your games..."); },
                                  A.scanning ? std::string("Working...") : std::string(), "Source: " + A.lib.source +
                                  (A.lib.hidden ? ", " + std::to_string(A.lib.hidden) + " patches and add-ons hidden" : std::string())));
+        // Detection report of the last scan: what each place AS5 reads returned
+        // (paths, error codes and counts only). The full report is /data/AS5/detect.log.
+        if (A.lib.report.empty()) {
+            rows.push_back(infoRow("Detection report", A.scanning || A.lib.fromCache ? std::string("Waiting for the scan") : std::string("Not available"),
+                                   "Written to /data/AS5/detect.log after every scan of your games."));
+        } else {
+            rows.push_back(infoRow("Detection report", "/data/AS5/detect.log",
+                                   "What the last scan found in each place AS5 looks for games. Rebuild game list to refresh it."));
+            for (const auto& r : A.lib.report) rows.push_back(infoRow(r.first, "", r.second));
+        }
         rows.push_back(infoRow("AS5 data", ui::bytes(A.store.dataBytes()), "Accounts, settings and the game list cache in /data/AS5."));
         char au[64];
         snprintf(au, sizeof(au), "%d of %d files", audio::loadedCount(), audio::totalCount());
@@ -233,6 +244,7 @@ static std::vector<ui::Row> buildRows() {
         snprintf(fmt, sizeof(fmt), "v%d (found v%d on disk)", STORE_VERSION, A.store.loadedVersion);
         rows.push_back(infoRow("Version", std::string("AS5 ") + AS5_VERSION));
         rows.push_back(infoRow("Build date", __DATE__));
+        rows.push_back(infoRow("Build commit", AS5_BUILD_COMMIT, "The source commit this PKG was built from (github.com/kkaixzz/as5-launcher)."));
         rows.push_back(infoRow("Title ID", "NGLN00001"));
         rows.push_back(infoRow("Data format", fmt, A.store.writable ? "" : A.store.lastError));
         rows.push_back(infoRow("Console user", A.sysUser.empty() ? std::string("Unknown") : A.sysUser));
