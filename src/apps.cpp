@@ -690,8 +690,9 @@ bool loadLibraryCache(Library& lib, ProgressFn fn) {
     for (int i = 1; i < (int)lines.size(); i++) {
         std::vector<std::string> f = splitTabs(lines[i]);
         if (f.size() < 9 || !validTitleId(f[0].c_str())) { dropped++; continue; }
-        if (!fileExists("/user/app/" + f[0]) && !fileExists("/mnt/ext0/user/app/" + f[0]) &&
-            !fileExists(f[4] + "/param.sfo")) { dropped++; continue; }   // uninstalled since
+        // Do not probe installation paths while loading the cache. A sandboxed
+        // PKG may not see /user/app even when the title is installed. A fresh,
+        // usable scan is the only authority that can retire cached entries.
         AppEntry a;
         a.id = f[0]; a.name = f[1]; a.category = f[2]; a.version = f[3];
         a.metaDir = f[4]; a.iconPath = f[5]; a.bgPath = f[6];
