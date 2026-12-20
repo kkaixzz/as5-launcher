@@ -3,7 +3,7 @@
 # Layout follows the OpenOrbis PS4 Toolchain sample Makefiles (clang + ld.lld -> create-fself -> create-gp4 -> PkgTool.Core).
 
 TITLE      := AS5
-VERSION    := 02.11
+VERSION    := 02.12
 TITLE_ID   := NGLN00001
 CONTENT_ID := IV0000-NGLN00001_00-NGLAUNCHER000000
 USE_SQLITE ?= 1
