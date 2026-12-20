@@ -39,6 +39,7 @@ void bootFrame(bool in) {
     if (!anim) {
         std::fill(A.back.begin(), A.back.end(), 0xFF000000u);
         ui::logo(W * 0.5f, H * 0.5f, 255, -1.0f);
+        ui::textC(A.reg, 20, W * 0.5f, H - 72, "made by abr@ham", ui::MUTED, 170);
         if (t > 0.9f) leaveBoot();
         return;
     }
@@ -51,6 +52,7 @@ void bootFrame(bool in) {
     ui::logo(W * 0.5f, H * 0.5f - 20 + rise, (int)(255 * la), ui::reduced() ? -1.0f : sweep);
     float bw = 220.0f * ui::smooth(1.7f, 2.6f, t);
     if (bw > 1.0f) gfx::fillRoundRect(A.cv, W * 0.5f - bw * 0.5f, H * 0.5f + 120, bw, 4, 2, ui::WHITE, (int)(150 * la));
+    ui::textC(A.reg, 20, W * 0.5f, H - 72, "made by abr@ham", ui::MUTED, (int)(150 * la));
     if (A.scanning && t > 2.5f)
         ui::textC(A.reg, 24, W * 0.5f, H - 120, "Reading your games...", ui::MUTED, (int)(160 * la));
     if (t >= 4.8f) leaveBoot();
