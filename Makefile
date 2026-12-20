@@ -10,7 +10,7 @@ USE_SQLITE ?= 1
 # The title ID and content ID are kept from 1.00 so AS5 installs as an update.
 
 # Libraries linked into the ELF (SceAudioOut is new in AS5 for its sounds).
-LIBS := -lc -lkernel -lc++ -lSceUserService -lSceVideoOut -lScePad -lSceSystemService -lSceAudioOut -lSceNet -lSceSsl -lSceHttp -lSceSysmodule
+LIBS := -lc -lkernel -lc++ -lSceUserService -lSceVideoOut -lScePad -lSceSystemService -lSceAudioOut
 
 TOOLCHAIN := $(OO_PS4_TOOLCHAIN)
 TOOLBIN   := $(TOOLCHAIN)/bin/linux
