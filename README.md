@@ -50,9 +50,9 @@ Toolchain, stb, SQLite and the free Poppins font (SIL OFL), draws the package ar
 missing with `tools/gen_audio.py`), compiles, and packages
 `IV0000-NGLN00001_00-NGLAUNCHER000000.pkg`.
 
-The workflow file lives at `ci/build.yml`. GitHub only runs workflows from
-`.github/workflows/`, so move it there once to switch the build on (open the file on
-github.com, Edit, change the path to `.github/workflows/build.yml`, Commit).
+The active workflow is `.github/workflows/build.yml`. It builds on pushes and on
+demand, uploads the PS4 PKG as an artifact, and publishes the development package from
+`as5-rebuild`. The older `ci/build.yml` is not the active GitHub Actions workflow.
 
 Local build on Linux: install clang, lld, make, python3 with Pillow and numpy, set
 `OO_PS4_TOOLCHAIN`, then run `bash ci/build.sh` (or `make` once `third_party/` and
@@ -94,6 +94,31 @@ its own art (`pic1.png` / `pic0.png` from the console) fills the screen with a c
 Play and More buttons, then cards for your progress on that title, your activity, real
 storage use, the controller and what's new. Library shows every installed title in a
 grid with sorting (A to Z, recently played, most played) and search.
+
+**My games.** A separate library for each AS5 account, opened from the library icon in
+the Home top bar. Add games manually with a name, a title ID you read from your own
+console, installed version and region. IDs and version formats are validated; duplicate
+IDs are refused. Entries can be edited or deleted with confirmation. Search, installation
+filters, A-to-Z / recently-added / recently-played sorting, game details and launch
+history are included. A manually added game is never assumed installed: it starts as
+Added to Library, becomes Installed only after a fresh scan finds the exact ID in the
+console's installed-games list, and remains Unverified when the scanner cannot provide
+a trustworthy result. The console-reported APP_VER is displayed separately from the
+version you entered. AS5 only launches entries verified as installed games.
+
+Custom covers and backgrounds are PNG or JPEG files copied into
+`/data/AS5/artwork/` (for example over FTP); enter the file name in the game form.
+There is no in-app USB file picker. Custom images do not overwrite the original RAWG
+artwork, and missing or invalid images fall back to the available original art or a
+placeholder.
+
+**RAWG (optional).** Manual libraries work without an API key. In Settings > Network,
+you can enter a key using masked input, test the connection, update it or remove it.
+Search and metadata can fill empty descriptive fields and download cached artwork, but
+RAWG never supplies or guesses a PS4 title ID, installed version or region. The key is
+stored as plain text at `/data/AS5/rawg/api.key`; file permissions are restricted as a
+best effort, but anyone with access to the console files can read it. AS5 does not show
+or log the key. Cached metadata is kept for seven days.
 
 **Control Center.** Slides up with a card above a row of icons: Home, Switcher (jump
 back into recent titles), Notifications (real in-app log), Friends (a local list you
@@ -161,7 +186,11 @@ Font: Poppins, SIL Open Font License, downloaded at build time.
 |---|---|
 | `/data/AS5/system.cfg` | System settings, last user, launch in progress |
 | `/data/AS5/profiles.cfg` | Accounts with their settings, recent list, playtime, friends |
-| `/data/AS5/library.cache` | Cached game list (rebuilt automatically) |
+| `/data/AS5/library.cache` | Cached installed-game list (rebuilt automatically) |
+| `/data/AS5/library/<account id>.lib` | That AS5 account's manually managed games |
+| `/data/AS5/artwork/` | Custom game covers/backgrounds and downloaded RAWG artwork |
+| `/data/AS5/rawg/api.key` | Optional RAWG API key (plain text; readable by anyone with console file access) |
+| `/data/AS5/rawg/cache/` | Cached RAWG search and metadata responses |
 | `/data/AS5/avatars/` | Your own avatar pictures (PNG or JPG) |
 | `/data/AS5/export/`, `/data/AS5/import/` | Account export and import |
 
@@ -176,8 +205,11 @@ keys are ignored and every value is range checked.
 | `src/app.cpp`, `src/app.h` | Main loop, screens, sessions, notifications, backgrounds |
 | `src/screen_boot.cpp` | Boot sequence and standby |
 | `src/screen_accounts.cpp` | Account screen and account editor |
-| `src/screen_home.cpp` | Home, Library and search |
-| `src/screen_settings.cpp` | Settings and button test |
+| `src/screen_home.cpp` | Home, installed Library and search |
+| `src/screen_games.cpp`, `src/games_ui.h` | My games grid, details, manual Add/Edit and artwork |
+| `src/user_library.cpp`, `src/user_library.h`, `src/library_core.*` | Per-account library files, validation and install status |
+| `src/rawg.cpp`, `src/rawg.h`, `src/rawg_core.*` | Optional RAWG API, cache, parsing and artwork |
+| `src/screen_settings.cpp` | Settings, RAWG controls and button test |
 | `src/control_center.cpp` | Control Center |
 | `src/overlays.cpp` | Dialogs, on-screen keyboard, title details, power menu |
 | `src/ui.cpp`, `src/ui.h` | Drawing kit: icons, controls, avatars, logo, warm backdrop |
@@ -198,7 +230,8 @@ offers an installation handoff. It does not disable TLS certificate checks.
 The direct internal installer APIs require system privileges that are not part of the
 normal OpenOrbis app environment. This build therefore does not attempt a privileged
 silent install. Complete the install using the console's supported package-installation
-flow. Development releases are published automatically from `as5-rebuild`.
+flow. Development releases are published automatically from `as5-rebuild`. The release
+title and updater version are derived from the Makefile's single `AS5_VERSION` value.
 
 ## Test on real hardware
 
@@ -218,10 +251,23 @@ The code has not run on a console yet. Please check:
 11. Custom avatars from `/data/AS5/avatars` show up.
 12. Export and import of accounts.
 13. Frame rate stays smooth on the home screen with many titles.
+14. My games: add a real title ID from the console, restart AS5, edit it, reject a
+    duplicate, delete with confirmation, and verify per-account separation.
+15. Check installation: only a game found by a fresh console scan is marked Installed;
+    an inaccessible or empty scan must remain Unverified and must not launch.
+16. Custom cover/background from `/data/AS5/artwork/`, missing-image fallback and
+    restoration of original RAWG artwork.
+17. RAWG key entry stays masked, test connection works, key removal works, and no key
+    appears in `/data/AS5/update.log`, `/data/AS5/detect.log` or the app log.
+18. A failed or empty unreadable scan does not erase a populated cached game list.
 
 ## Known limits
 
-- Firmware compatibility is unverified.
+- Firmware compatibility and the My games UI have not been tested on a physical PS4.
+- Installed-game detection is still unverified on the user's console; inaccessible
+  discovery sources must not be treated as proof that a game is absent.
+- The RAWG API key is plain text on the console. Local file permissions are not a
+  security boundary against someone with console file access.
 - Playtime is approximate (see above).
 - Free disk space, network state, downloads, trophies, battery and real power off are
   left to the system.
