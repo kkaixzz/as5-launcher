@@ -245,7 +245,7 @@ static void adoptLibrary() {
         A.lib.fromCache && (!A.lib.games.empty() || !A.lib.media.empty())) {
         A.lib.report.push_back(std::make_pair(std::string("Cache safety"),
             std::string("Fresh scan had no readable source; previous cached results were preserved. Retry the scan from Settings > Storage.")));
-        printf("[AS5] fresh scan unavailable; keeping %d cached titles\\n",
+        printf("[AS5] fresh scan unavailable; keeping %d cached titles\n",
                (int)(A.lib.games.size() + A.lib.media.size()));
         return;
     }
