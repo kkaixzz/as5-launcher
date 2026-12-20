@@ -106,8 +106,15 @@ bool save(std::string& error) {
 Check check(const std::string& titleId) {
     Check c;
     bool fresh = scanFresh();
-    bool usable = fresh && !A.all.empty();
-    AppEntry* e = fresh ? findTitle(titleId) : nullptr;
+    // Only the scanner's verified game list can authorize a game launch.
+    // A matching media app or other registered title is not a verified game.
+    bool usable = fresh && !A.games.empty();
+    AppEntry* e = nullptr;
+    if (fresh) {
+        for (AppEntry* game : A.games) {
+            if (game && game->id == titleId) { e = game; break; }
+        }
+    }
     bool checked = s_checked.find(titleId) != s_checked.end();
     c.status = lib::decideStatus(checked, usable, e != nullptr);
     c.source = A.lib.source.empty() ? std::string("AS5 game scan") : "AS5 game scan (" + A.lib.source + ")";
@@ -120,7 +127,7 @@ Check check(const std::string& titleId) {
         c.why = "Found by the " + c.source + ".";
         break;
     case lib::ST_NOT_INSTALLED:
-        c.why = "The " + c.source + " listed " + std::to_string(A.all.size()) + " titles, and this title ID was not among them.";
+        c.why = "The " + c.source + " listed " + std::to_string(A.games.size()) + " games, and this title ID was not among them.";
         break;
     default:
         c.why = !fresh ? std::string("The game scan has not finished yet (only the saved list from the last start is loaded).")
