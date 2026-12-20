@@ -20,7 +20,7 @@
 
 namespace as5 {
 
-const char* AS5_VERSION = "2.1.0-dev";
+const char* AS5_VERSION = "2.1.1-dev";
 App A;
 
 static double nowSec() {
