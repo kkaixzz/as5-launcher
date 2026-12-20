@@ -64,6 +64,8 @@ static bool resolve(int module, const char* name, T& fn) {
 
 static bool netInit(std::string& error) {
     memset(&g_api, 0, sizeof(g_api));
+    g_api.netModule = g_api.sslModule = g_api.httpModule = -1;
+    g_api.pool = g_api.ssl = g_api.http = -1;
     g_api.netModule = (int)sceKernelLoadStartModule("/system/common/lib/libSceNet.sprx", 0, NULL, 0, NULL, NULL);
     g_api.sslModule = (int)sceKernelLoadStartModule("/system/common/lib/libSceSsl.sprx", 0, NULL, 0, NULL, NULL);
     g_api.httpModule = (int)sceKernelLoadStartModule("/system/common/lib/libSceHttp.sprx", 0, NULL, 0, NULL, NULL);
