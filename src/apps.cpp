@@ -19,7 +19,7 @@
 
 static const char* OWN_TITLE_ID = "NGLN00001";
 static const char* CACHE_PATH = "/data/AS5/library.cache";
-static const int CACHE_VERSION = 1;
+static const int CACHE_VERSION = 2;
 
 static bool fileExists(const std::string& p) { return access(p.c_str(), F_OK) == 0; }
 
@@ -117,9 +117,15 @@ static int readAppDb(std::vector<AppEntry>& out) {
         printf("[AS5] app.db not readable (%d)\n", rc);
         return 0;
     }
+    // PS4 firmware commonly exposes the primary table as exactly
+    // tbl_appbrowse (not tbl_appbrowse_*). Also accept firmware-suffixed variants.
     std::vector<std::string> tables;
     sqlite3_stmt* st = nullptr;
-    if (sqlite3_prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'tbl_appbrowse_%'", -1, &st, nullptr) == SQLITE_OK) {
+    const char* tableSql =
+        "SELECT name FROM sqlite_master WHERE type='table' "
+        "AND (name='tbl_appbrowse' OR name LIKE 'tbl_appbrowse_%') "
+        "ORDER BY CASE WHEN name='tbl_appbrowse' THEN 0 ELSE 1 END";
+    if (sqlite3_prepare_v2(db, tableSql, -1, &st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st) == SQLITE_ROW) {
             const unsigned char* t = sqlite3_column_text(st, 0);
             if (t) tables.push_back((const char*)t);
@@ -128,27 +134,30 @@ static int readAppDb(std::vector<AppEntry>& out) {
     sqlite3_finalize(st);
     int count = 0;
     for (const auto& t : tables) {
-        bool hasMeta = true;
-        std::string q = "SELECT titleId, titleName, metaDataPath FROM \"" + t + "\"";
-        st = nullptr;
-        if (sqlite3_prepare_v2(db, q.c_str(), -1, &st, nullptr) != SQLITE_OK) {
-            sqlite3_finalize(st);
+        // Try known schema variants without assuming metaDataPath exists.
+        const char* queries[] = {
+            "SELECT titleId, titleName, metaDataPath FROM \"",
+            "SELECT titleId, titleName FROM \""
+        };
+        for (int variant = 0; variant < 2; ++variant) {
+            std::string q = std::string(queries[variant]) + t + "\"";
             st = nullptr;
-            hasMeta = false;
-            q = "SELECT titleId, titleName FROM \"" + t + "\"";
-            if (sqlite3_prepare_v2(db, q.c_str(), -1, &st, nullptr) != SQLITE_OK) { sqlite3_finalize(st); continue; }
+            if (sqlite3_prepare_v2(db, q.c_str(), -1, &st, nullptr) != SQLITE_OK) {
+                sqlite3_finalize(st); st = nullptr; continue;
+            }
+            while (sqlite3_step(st) == SQLITE_ROW) {
+                const char* id = (const char*)sqlite3_column_text(st, 0);
+                const char* nm = (const char*)sqlite3_column_text(st, 1);
+                const char* mp = variant == 0 ? (const char*)sqlite3_column_text(st, 2) : nullptr;
+                if (!validTitleId(id)) continue;
+                std::string meta = (mp && mp[0] == '/') ? std::string(mp) : std::string();
+                addOrUpdate(out, id, nm ? std::string(nm) : std::string(), meta);
+                count++;
+            }
+            sqlite3_finalize(st);
+            if (count > 0) break;
         }
-        while (sqlite3_step(st) == SQLITE_ROW) {
-            const char* id = (const char*)sqlite3_column_text(st, 0);
-            const char* nm = (const char*)sqlite3_column_text(st, 1);
-            const char* mp = hasMeta ? (const char*)sqlite3_column_text(st, 2) : nullptr;
-            if (!validTitleId(id)) continue;
-            std::string meta = (mp && mp[0] == '/') ? std::string(mp) : std::string();
-            addOrUpdate(out, id, nm ? std::string(nm) : std::string(), meta);
-            count++;
-        }
-        sqlite3_finalize(st);
-        if (count > 0) break;   // the first user table is enough
+        if (count > 0) break;
     }
     sqlite3_close(db);
     return count;
@@ -168,12 +177,14 @@ static bool nameLess(const AppEntry& a, const AppEntry& b) {
 
 // First folder that holds a readable param.sfo for this title.
 static std::string findMetaDir(const AppEntry& a) {
-    std::string c[5] = {
+    std::string c[7] = {
         a.metaDir,
         "/user/appmeta/" + a.id,
         "/system_data/priv/appmeta/" + a.id,
         "/user/app/" + a.id + "/sce_sys",
         "/system_ex/app/" + a.id + "/sce_sys",
+        "/mnt/ext0/user/appmeta/" + a.id,
+        "/mnt/ext0/user/app/" + a.id + "/sce_sys",
     };
     for (const auto& d : c) if (!d.empty() && fileExists(d + "/param.sfo")) return d;
     for (const auto& d : c) if (!d.empty() && fileExists(d + "/icon0.png")) return d;
@@ -181,7 +192,7 @@ static std::string findMetaDir(const AppEntry& a) {
 }
 
 static void pickArt(AppEntry& a) {
-    std::string dirs[2] = { a.metaDir, "/user/app/" + a.id + "/sce_sys" };
+    std::string dirs[4] = { a.metaDir, "/user/app/" + a.id + "/sce_sys", "/mnt/ext0/user/app/" + a.id + "/sce_sys", "/mnt/ext0/user/appmeta/" + a.id };
     for (const auto& d : dirs) {
         if (a.iconPath.empty() && fileExists(d + "/icon0.png")) a.iconPath = d + "/icon0.png";
         if (a.bgPath.empty()) {
@@ -228,7 +239,7 @@ void scanLibrary(Library& lib, ProgressFn fn) {
     lib.source.clear();
     lib.fromCache = false;
     lib.hidden = 0;
-    int appError = 0, metaError = 0, systemError = 0, privMetaError = 0;
+    int appError = 0, metaError = 0, systemError = 0, privMetaError = 0, extError = 0;
 #ifdef NGL_USE_SQLITE
     int dbCount = readAppDb(all);
     if (dbCount > 0) lib.source = "app.db (" + std::to_string(dbCount) + ")";
@@ -237,12 +248,15 @@ void scanLibrary(Library& lib, ProgressFn fn) {
     int systemCount = scanTitleDirectory("/system_ex/app", all, systemError);
     int metaCount = scanTitleDirectory("/user/appmeta", all, metaError);
     int privMetaCount = scanTitleDirectory("/system_data/priv/appmeta", all, privMetaError);
+    int extCount = scanTitleDirectory("/mnt/ext0/user/app", all, extError);
+    int extMetaCount = scanTitleDirectory("/mnt/ext0/user/appmeta", all, extError);
     printf("[AS5 scan] source totals: app.db=%zu user/app=%d system_ex/app=%d user/appmeta=%d priv/appmeta=%d\\n",
            all.size(), dirCount, systemCount, metaCount, privMetaCount);
     if (dirCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/user/app (") + std::to_string(dirCount) + ")";
     if (systemCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/system_ex/app (") + std::to_string(systemCount) + ")";
     if (metaCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/user/appmeta (") + std::to_string(metaCount) + ")";
     if (privMetaCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/system_data/priv/appmeta (") + std::to_string(privMetaCount) + ")";
+    if (extCount + extMetaCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/mnt/ext0 (") + std::to_string(extCount + extMetaCount) + ")";
     if (lib.source.empty()) {
         char diagnostic[160];
         snprintf(diagnostic, sizeof(diagnostic), "no readable title source (app.db; /user/app errno %d; /system_ex/app errno %d; /user/appmeta errno %d; /system_data/priv/appmeta errno %d)",
@@ -268,7 +282,8 @@ void scanLibrary(Library& lib, ProgressFn fn) {
         if (hiddenCategory(a.category)) { lib.hidden++; continue; }
         if (a.name.empty()) a.name = a.id;
         a.game = looksLikeGame(a.id) && a.category != "gde";
-        a.sizeBytes = fileSize("/user/app/" + a.id + "/app.pkg") + fileSize("/user/app/" + a.id + "/patch.pkg");
+        a.sizeBytes = fileSize("/user/app/" + a.id + "/app.pkg") + fileSize("/user/app/" + a.id + "/patch.pkg") +
+                      fileSize("/mnt/ext0/user/app/" + a.id + "/app.pkg") + fileSize("/mnt/ext0/user/app/" + a.id + "/patch.pkg");
         pickArt(a);
         if (!a.iconPath.empty()) gfx::loadImage(a.iconPath.c_str(), a.icon, 256);
         keep.push_back(std::move(a));
@@ -335,7 +350,8 @@ bool loadLibraryCache(Library& lib, ProgressFn fn) {
     for (int i = 1; i < (int)lines.size(); i++) {
         std::vector<std::string> f = splitTabs(lines[i]);
         if (f.size() < 9 || !validTitleId(f[0].c_str())) continue;
-        if (!fileExists("/user/app/" + f[0]) && !fileExists(f[4] + "/param.sfo")) continue;   // uninstalled since
+        if (!fileExists("/user/app/" + f[0]) && !fileExists("/mnt/ext0/user/app/" + f[0]) &&
+            !fileExists(f[4] + "/param.sfo")) continue;   // uninstalled since
         AppEntry a;
         a.id = f[0]; a.name = f[1]; a.category = f[2]; a.version = f[3];
         a.metaDir = f[4]; a.iconPath = f[5]; a.bgPath = f[6];
