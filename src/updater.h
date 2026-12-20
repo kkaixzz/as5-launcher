@@ -17,6 +17,9 @@ struct Status {
     uint64_t received;
     uint64_t total;
     bool hasPackage;
+    // After a failure: the failing step, host, HTTP status and SCE error code
+    // (every step is also written to /data/AS5/update.log). Empty otherwise.
+    std::string detail;
 };
 
 Status getStatus();

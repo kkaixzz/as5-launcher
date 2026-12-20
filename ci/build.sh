@@ -67,6 +67,12 @@ R=$(find "$OO_PS4_TOOLCHAIN" -type f -name right.sprx | head -n1 || true)
 if [ -n "$R" ]; then cp "$R" sce_sys/about/right.sprx; echo "about: $R"; fi
 echo "::endgroup::"
 
+echo "::group::Verify the CA certificates bundled for update downloads"
+# src/update_certs.h is compiled into the updater; a single wrong character
+# would make the console reject the certificate, so every block is checked.
+python3 ci/check_update_certs.py src/update_certs.h
+echo "::endgroup::"
+
 echo "::group::OpenSSL 1.1 for PkgTool.Core"
 # PkgTool.Core is a .NET app that needs libssl 1.1; ubuntu-24.04 only ships
 # OpenSSL 3, so packaging aborts with "No usable version of libssl was found".

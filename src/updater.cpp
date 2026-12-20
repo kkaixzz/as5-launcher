@@ -7,7 +7,28 @@
 // Pressing "Check for updates" overflowed the worker's stack and took AS5 down.
 // Workers now run on a kernel thread with an explicit 256 KiB stack, and the
 // read buffer lives on the heap.
+//
+// Download fix: on a PS4, "Download update" ended with "Couldn't reach GitHub.
+// Check the console's internet connection" while the update check on the same
+// network worked. That message only came from a failed sceHttpSendRequest. The
+// check talks to api.github.com alone. The PKG link
+// (github.com/.../releases/download/...) answers with a redirect to
+// release-assets.githubusercontent.com, a different host whose certificate is
+// issued by a different CA (Let's Encrypt, Generation Y chain), and libSceHttp
+// followed that redirect by itself inside sceHttpSendRequest. A failure on
+// either host was reported as the same vague error, without host or step.
+// Downloads now:
+//  - follow redirects one request at a time (libSceHttp auto-redirect off), so
+//    a failure names its host;
+//  - accept larger response headers (github.com redirects carry long headers);
+//  - after a TLS or certificate failure, add the Let's Encrypt certificates in
+//    update_certs.h to libSceHttp's trusted CAs and retry that request once.
+//    The console's own CA list stays in use and verification stays on;
+//  - show the failing step, host, HTTP status and SCE error code in Settings >
+//    Updates and write every request to /data/AS5/update.log.
+// The SSL, HTTP and net pools are larger, with the earlier sizes as fallback.
 #include "updater.h"
+#include "update_certs.h"
 #include "version.h"
 #include <orbis/libkernel.h>
 #include <orbis/Http.h>
@@ -22,8 +43,11 @@
 #include <string>
 #include <vector>
 #include <stdio.h>
+#include <stdarg.h>
 #include <string.h>
 #include <ctype.h>
+#include <errno.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -36,24 +60,39 @@ static const char* RELEASE_API =
     "https://api.github.com/repos/kkaixzz/as5-launcher/releases/tags/as5-rebuild-latest";
 static const char* PACKAGE_PATH = "/data/AS5/updates/AS5.pkg";
 static const char* PART_PATH = "/data/AS5/updates/AS5.pkg.part";
+static const char* UPDATE_LOG = "/data/AS5/update.log";
 static const char* CURRENT_VERSION = AS5_VERSION_STRING;              // from the Makefile
 static const char* USER_AGENT = "AS5-Updater/" AS5_VERSION_STRING;   // GitHub's API requires one
 static const size_t WORKER_STACK = 256 * 1024;
 static const size_t READ_CHUNK = 16 * 1024;
 static const size_t MAX_RELEASE_JSON = 1024 * 1024;
+static const size_t RESPONSE_HEADER_MAX = 32 * 1024;   // libSceHttp's default is about 5000 bytes
+static const long UPDATE_LOG_MAX = 256 * 1024;
+static const int MAX_REDIRECTS = 5;
 static const uint32_t CONNECT_TIMEOUT_US = 15u * 1000u * 1000u;
 static const uint32_t RESOLVE_TIMEOUT_US = 10u * 1000u * 1000u;
 static const uint32_t SEND_TIMEOUT_US = 15u * 1000u * 1000u;
+// Pool sizes are tried in order; the last one is what earlier builds used.
+static const int NET_POOL_SIZES[] = { 256 * 1024, 16 * 1024 };
+static const size_t SSL_POOL_SIZES[] = { 1024 * 1024, SSL_POOLSIZE };
+static const size_t HTTP_POOL_SIZES[] = { 1024 * 1024, LIBHTTP_POOLSIZE };
 
 static std::mutex g_mutex;
 static std::atomic<bool> g_busy(false);
 static std::string g_downloadUrl;
-static Status g_status = { IDLE, "", "Not checked yet", "", 0, 0, false };
+static Status g_status = { IDLE, "", "Not checked yet", "", 0, 0, false, "" };
 
 static void setState(State s, const std::string& message) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_status.state = s;
     g_status.message = message;
+    if (s != FAILED) g_status.detail.clear();
+}
+static void setFailed(const std::string& message, const std::string& detail) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_status.state = FAILED;
+    g_status.message = message;
+    g_status.detail = detail;
 }
 static void setRelease(const std::string& version, const std::string& url) {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -62,6 +101,7 @@ static void setRelease(const std::string& version, const std::string& url) {
     g_status.message = "Update available: " + version;
     g_status.state = AVAILABLE;
     g_status.hasPackage = false;
+    g_status.detail.clear();
 }
 static void setProgress(uint64_t got, uint64_t total) {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -74,10 +114,138 @@ Status getStatus() {
     return g_status;
 }
 
-static std::string codeText(const char* what, int code) {
-    char b[192];
-    snprintf(b, sizeof(b), "%s (0x%08X)", what, (unsigned)code);
-    return b;
+// ------------------------------------------------------------------ log
+// /data/AS5/update.log: one line per step of every check and download. Only
+// hosts, paths, sizes and result codes are written. URLs are logged without
+// their query string, which holds GitHub's short-lived download token.
+static std::mutex g_logMutex;
+
+static void ulog(const char* fmt, ...) {
+    char b[768];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof(b), fmt, ap);
+    va_end(ap);
+    printf("[AS5 updater] %s\n", b);
+    std::lock_guard<std::mutex> lock(g_logMutex);
+    FILE* f = fopen(UPDATE_LOG, "a");
+    if (!f) return;
+    char ts[40] = "";
+    time_t now = time(NULL);
+    struct tm t;
+    if (gmtime_r(&now, &t)) strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S UTC", &t);
+    fprintf(f, "%s  %s\n", ts, b);
+    fclose(f);
+}
+
+static void ulogStart(const char* what) {
+    mkdir("/data/AS5", 0777);
+    {
+        std::lock_guard<std::mutex> lock(g_logMutex);
+        struct stat st;
+        if (stat(UPDATE_LOG, &st) == 0 && st.st_size > UPDATE_LOG_MAX) remove(UPDATE_LOG);
+    }
+    ulog("---- %s: AS5 %s, build %s", what, AS5_VERSION_STRING, AS5_BUILD_COMMIT);
+}
+
+static std::string codeText(const std::string& what, int code) {
+    char b[24];
+    snprintf(b, sizeof(b), " (0x%08X)", (unsigned)code);
+    return what + b;
+}
+
+static std::string hostOf(const std::string& url) {
+    size_t s = url.find("://");
+    size_t b = s == std::string::npos ? 0 : s + 3;
+    size_t e = url.find_first_of("/?#", b);
+    return url.substr(b, e == std::string::npos ? std::string::npos : e - b);
+}
+
+static std::string withoutQuery(const std::string& url) {
+    size_t q = url.find_first_of("?#");
+    return q == std::string::npos ? url : url.substr(0, q);
+}
+
+// Names of the libSceHttp error codes a transfer can end with (Sony SDK names).
+static const char* sceErrorName(int code) {
+    switch ((uint32_t)code) {
+    case 0x80431022u: return "SCE_HTTP_ERROR_OUT_OF_MEMORY";
+    case 0x80431063u: return "SCE_HTTP_ERROR_NETWORK";
+    case 0x80431064u: return "SCE_HTTP_ERROR_BAD_RESPONSE";
+    case 0x80431068u: return "SCE_HTTP_ERROR_TIMEOUT";
+    case 0x80431072u: return "SCE_HTTP_ERROR_CHUNK_ENC";
+    case 0x80431073u: return "SCE_HTTP_ERROR_TOO_LARGE_RESPONSE_HEADER";
+    case 0x80431075u: return "SCE_HTTP_ERROR_SSL";
+    case 0x80431080u: return "SCE_HTTP_ERROR_ABORTED";
+    case 0x80435060u: return "SCE_HTTPS_ERROR_CERT";
+    case 0x80435061u: return "SCE_HTTPS_ERROR_HANDSHAKE";
+    case 0x80435062u: return "SCE_HTTPS_ERROR_IO";
+    case 0x80435063u: return "SCE_HTTPS_ERROR_INTERNAL";
+    case 0x80435064u: return "SCE_HTTPS_ERROR_PROXY";
+    }
+    if (((uint32_t)code & 0xFFFFFF00u) == 0x80436000u) return "SCE_HTTP_ERROR_RESOLVER (DNS)";
+    return "";
+}
+
+static bool isTlsError(int code) {
+    uint32_t c = (uint32_t)code;
+    return c == 0x80431075u || (c & 0xFFFFFF00u) == 0x80435000u;
+}
+
+// The on-screen message for a request that failed before any HTTP status arrived.
+static std::string sendErrorText(const std::string& host, int code) {
+    uint32_t c = (uint32_t)code;
+    std::string what;
+    if (c == 0x80435060u) what = "The console did not accept the security certificate of " + host;
+    else if (isTlsError(code)) what = "The secure connection (TLS) to " + host + " failed";
+    else if ((c & 0xFFFFFF00u) == 0x80436000u) what = "The console could not look up " + host + " (DNS)";
+    else if (c == 0x80431068u) what = host + " did not answer in time";
+    else if (c == 0x80431073u) what = host + " sent larger response headers than the console accepts";
+    else if (c == 0x80431022u) what = "The console ran out of network memory talking to " + host;
+    else what = "Couldn't connect to " + host + ". Check the console's internet connection";
+    return codeText(what, code);
+}
+
+// What failed, for the screen (Status::detail) and the log.
+struct Failure {
+    std::string step;     // what was being done when it failed
+    std::string host;     // host of that request
+    int request;          // 1 = the URL itself, 2 = its first redirect target, ...
+    int httpCode;         // 0 = no HTTP status was received
+    int sceCode;          // SCE error code, 0 = none
+    int sslError;         // sceHttpsGetSslError after a TLS failure
+    uint32_t sslDetail;
+    int netErrno;         // sceHttpGetLastErrno
+    bool certRetry;       // retried after loading the bundled CA certificates
+    int certLoad;         // sceHttpsLoadCert result for that retry
+    Failure() : request(0), httpCode(0), sceCode(0), sslError(0), sslDetail(0), netErrno(0),
+                certRetry(false), certLoad(0) {}
+};
+
+static std::string failureDetail(const Failure& f) {
+    char b[160];
+    std::string s = "Step: " + (f.step.empty() ? std::string("unknown") : f.step);
+    if (f.request > 0) s += " (request " + std::to_string(f.request) + (f.request > 1 ? ", after a redirect)" : ")");
+    s += "; host: " + (f.host.empty() ? std::string("-") : f.host);
+    s += "; HTTP status: " + (f.httpCode ? std::to_string(f.httpCode) : std::string("none"));
+    if (f.sceCode) {
+        const char* name = sceErrorName(f.sceCode);
+        snprintf(b, sizeof(b), "; SCE error: 0x%08X%s%s", (unsigned)f.sceCode, name[0] ? " " : "", name);
+        s += b;
+    } else {
+        s += "; SCE error: none";
+    }
+    if (f.sslError || f.sslDetail) {
+        snprintf(b, sizeof(b), "; TLS error %d, detail flags 0x%08X", f.sslError, (unsigned)f.sslDetail);
+        s += b;
+    }
+    if (f.netErrno) s += "; socket errno " + std::to_string(f.netErrno);
+    if (f.certRetry) {
+        snprintf(b, sizeof(b), "; retried with AS5's bundled Let's Encrypt certificates (load result 0x%08X)",
+                 (unsigned)f.certLoad);
+        s += b;
+    }
+    return s;
 }
 
 // ------------------------------------------------------------------ network
@@ -87,18 +255,22 @@ static std::string codeText(const char* what, int code) {
 static std::mutex g_netMutex;
 static bool g_modulesLoaded = false, g_netReady = false;
 static int g_ssl = -1, g_pool = -1, g_http = -1;
+static bool g_certsTried = false;
+static int g_certsResult = 0;
 
-static bool netInit(int& http, std::string& error) {
+static bool netInit(int& http, std::string& error, int& failCode) {
     std::lock_guard<std::mutex> lock(g_netMutex);
+    failCode = 0;
     if (g_http >= 0) { http = g_http; return true; }
     if (!g_modulesLoaded) {
         int n = sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);
         int s = sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SSL);
         int h = sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_HTTP);
+        ulog("modules: net 0x%08X, ssl 0x%08X, http 0x%08X", (unsigned)n, (unsigned)s, (unsigned)h);
         int bad = n < 0 ? n : (s < 0 ? s : (h < 0 ? h : 0));
         if (bad < 0) {
+            failCode = bad;
             error = codeText("The console's network modules could not be loaded", bad);
-            printf("[AS5 updater] %s\n", error.c_str());
             return false;
         }
         g_modulesLoaded = true;
@@ -106,39 +278,101 @@ static bool netInit(int& http, std::string& error) {
     if (!g_netReady) {
         int r = sceNetInit();
         if (r < 0) {
+            failCode = r;
             error = codeText("Network start-up failed", r);
-            printf("[AS5 updater] sceNetInit: 0x%08X\n", (unsigned)r);
+            ulog("sceNetInit: 0x%08X", (unsigned)r);
             return false;
         }
         g_netReady = true;
     }
     if (g_ssl < 0) {
-        int r = sceSslInit(SSL_POOLSIZE);
+        int r = -1;
+        for (size_t size : SSL_POOL_SIZES) {
+            r = sceSslInit(size);
+            ulog("sceSslInit(%u KiB): 0x%08X", (unsigned)(size / 1024), (unsigned)r);
+            if (r >= 0) break;
+        }
         if (r < 0) {
+            failCode = r;
             error = codeText("Secure connection start-up failed", r);
-            printf("[AS5 updater] sceSslInit: 0x%08X\n", (unsigned)r);
             return false;
         }
         g_ssl = r;
     }
     if (g_pool < 0) {
-        int r = sceNetPoolCreate("AS5Updater", 16 * 1024, 0);
+        int r = -1;
+        for (int size : NET_POOL_SIZES) {
+            r = sceNetPoolCreate("AS5Updater", size, 0);
+            ulog("sceNetPoolCreate(%d KiB): 0x%08X", size / 1024, (unsigned)r);
+            if (r >= 0) break;
+        }
         if (r < 0) {
+            failCode = r;
             error = codeText("Network memory could not be reserved", r);
-            printf("[AS5 updater] sceNetPoolCreate: 0x%08X\n", (unsigned)r);
             return false;
         }
         g_pool = r;
     }
-    int r = sceHttpInit(g_pool, g_ssl, LIBHTTP_POOLSIZE);
+    int r = -1;
+    for (size_t size : HTTP_POOL_SIZES) {
+        r = sceHttpInit(g_pool, g_ssl, size);
+        ulog("sceHttpInit(%u KiB): 0x%08X", (unsigned)(size / 1024), (unsigned)r);
+        if (r >= 0) break;
+    }
     if (r < 0) {
+        failCode = r;
         error = codeText("HTTP start-up failed", r);
-        printf("[AS5 updater] sceHttpInit: 0x%08X\n", (unsigned)r);
         return false;
     }
     g_http = r;
     http = g_http;
     return true;
+}
+
+// OpenOrbis declares these three without parameters. Their libSceHttp
+// signatures (as in Sony's SDK and the other PS4/Vita homebrew SDKs) are:
+//   int sceHttpSetAutoRedirect(int id, int enable);
+//   int sceHttpSetResponseHeaderMaxSize(int id, size_t size);
+//   int sceHttpsGetSslError(int id, int *errNum, uint32_t *detail);
+typedef int32_t (*SetAutoRedirectFn)(int32_t, int32_t);
+typedef int32_t (*SetHeaderMaxFn)(int32_t, size_t);
+typedef int32_t (*GetSslErrorFn)(int32_t, int32_t*, uint32_t*);
+
+static int32_t httpSetAutoRedirect(int32_t id, int32_t enable) {
+    return reinterpret_cast<SetAutoRedirectFn>(&sceHttpSetAutoRedirect)(id, enable);
+}
+static int32_t httpSetResponseHeaderMaxSize(int32_t id, size_t size) {
+    return reinterpret_cast<SetHeaderMaxFn>(&sceHttpSetResponseHeaderMaxSize)(id, size);
+}
+static int32_t httpsGetSslError(int32_t id, int32_t* err, uint32_t* detail) {
+    return reinterpret_cast<GetSslErrorFn>(&sceHttpsGetSslError)(id, err, detail);
+}
+
+// libSceHttp's certificate record (SceSslData): { char *ptr; size_t size; }.
+// sceHttpsLoadCert takes an array of pointers to these, with CR LF PEM text.
+struct SslData {
+    const char* ptr;
+    size_t size;
+};
+
+// Adds the CAs from update_certs.h to the HTTP context's trusted list, once per
+// run. The console's own CA list stays in use and verification stays on.
+static int loadBundledCerts(int http) {
+    std::lock_guard<std::mutex> lock(g_netMutex);
+    if (g_certsTried) return g_certsResult;
+    g_certsTried = true;
+    // libSceHttp may keep these pointers for the life of the context, so the
+    // records are static and the PEM text is in static read-only storage.
+    static SslData records[UPDATE_CERT_COUNT];
+    static const SslData* list[UPDATE_CERT_COUNT];
+    for (int i = 0; i < UPDATE_CERT_COUNT; i++) {
+        records[i].ptr = UPDATE_CERTS[i].pem;
+        records[i].size = strlen(UPDATE_CERTS[i].pem);
+        list[i] = &records[i];
+        ulog("  CA %d: %s (%u bytes)", i + 1, UPDATE_CERTS[i].name, (unsigned)records[i].size);
+    }
+    g_certsResult = sceHttpsLoadCert(http, UPDATE_CERT_COUNT, (void*)list, NULL, NULL);
+    return g_certsResult;
 }
 
 static std::string headerLocation(int req) {
@@ -184,81 +418,190 @@ static std::string httpError(int code, bool releaseQuery) {
     return b;
 }
 
-// GET `initialUrl` and stream the body into `sink`. Every SCE handle created
-// here is released before returning, on success and on every error path.
-static bool httpGet(const std::string& initialUrl, const char* accept,
-                    const std::function<bool(const void*, size_t)>& sink,
-                    uint64_t& contentLength, int& httpCode, std::string& error, bool releaseQuery) {
-    contentLength = 0;
-    httpCode = 0;
-    int http = -1;
-    if (!netInit(http, error)) return false;
+enum HopResult { HOP_DONE, HOP_REDIRECT, HOP_FAILED };
 
-    std::vector<unsigned char> buffer(READ_CHUNK);   // heap, never the worker's stack
-    std::string url = initialUrl;
-    bool ok = false;
-    for (int hop = 0; hop <= 5; ++hop) {
-        bool follow = false;
-        int tpl = sceHttpCreateTemplate(http, USER_AGENT, ORBIS_HTTP_VERSION_1_1, 1);
-        if (tpl < 0) { error = codeText("Could not prepare the HTTPS request", tpl); break; }
-        sceHttpSetConnectTimeOut(tpl, CONNECT_TIMEOUT_US);
-        sceHttpSetResolveTimeOut(tpl, RESOLVE_TIMEOUT_US);
-        sceHttpSetSendTimeOut(tpl, SEND_TIMEOUT_US);
-        int conn = sceHttpCreateConnectionWithURL(tpl, url.c_str(), true);
-        if (conn < 0) {
-            error = codeText("Could not open an HTTPS connection", conn);
-            sceHttpDeleteTemplate(tpl);
-            break;
-        }
-        int req = sceHttpCreateRequestWithURL(conn, ORBIS_METHOD_GET, url.c_str(), 0);
-        if (req < 0) {
-            error = codeText("Could not create the HTTPS request", req);
-            sceHttpDeleteConnection(conn);
-            sceHttpDeleteTemplate(tpl);
-            break;
-        }
-        if (accept) sceHttpAddRequestHeader(req, "Accept", accept, 0);
-        int code = 0;
-        int r = sceHttpSendRequest(req, NULL, 0);
-        if (r < 0) {
-            error = codeText("Couldn't reach GitHub. Check the console's internet connection", r);
-        } else if ((r = sceHttpGetStatusCode(req, &code)) < 0) {
-            error = codeText("GitHub sent no valid response", r);
-        } else {
-            httpCode = code;
-            if (isRedirect(code)) {
-                std::string next = headerLocation(req);
-                if (next.compare(0, 8, "https://") != 0) error = "GitHub redirect did not include a valid destination";
-                else { url = next; follow = true; }
-            } else if (code != 200) {
-                error = httpError(code, releaseQuery);
-            } else {
-                int lenType = ORBIS_HTTP_CONTENTLEN_NOT_FOUND;
-                size_t length = 0;
-                if (sceHttpGetResponseContentLength(req, &lenType, &length) == 0 && lenType == ORBIS_HTTP_CONTENTLEN_EXIST)
-                    contentLength = (uint64_t)length;
-                uint64_t received = 0;
-                for (;;) {
-                    int count = sceHttpReadData(req, buffer.data(), (uint32_t)buffer.size());
-                    if (count < 0) { error = codeText("The connection to GitHub was interrupted", count); break; }
-                    if (count == 0) {
-                        if (contentLength && received != contentLength) error = "The response from GitHub was incomplete";
-                        else ok = true;
-                        break;
-                    }
-                    if (!sink(buffer.data(), (size_t)count)) { error = "Could not save downloaded data"; break; }
-                    received += (uint64_t)count;
-                    setProgress(received, contentLength);
-                }
-            }
-        }
-        sceHttpDeleteRequest(req);
+// One HTTPS request. Fills `f` (host, HTTP status, step and codes on failure)
+// and `next` on a redirect. Every SCE handle created here is released before
+// returning, on success and on every error path.
+static HopResult runHop(int http, const std::string& url, const char* accept, bool download, bool releaseQuery,
+                        std::vector<unsigned char>& buffer, const std::function<bool(const void*, size_t)>& sink,
+                        uint64_t& contentLength, std::string& next, Failure& f, std::string& error) {
+    f.host = hostOf(url);
+    int tpl = sceHttpCreateTemplate(http, USER_AGENT, ORBIS_HTTP_VERSION_1_1, 1);
+    if (tpl < 0) {
+        f.step = "prepare request (template)";
+        f.sceCode = tpl;
+        error = codeText("Could not prepare the HTTPS request", tpl);
+        return HOP_FAILED;
+    }
+    sceHttpSetConnectTimeOut(tpl, CONNECT_TIMEOUT_US);
+    sceHttpSetResolveTimeOut(tpl, RESOLVE_TIMEOUT_US);
+    sceHttpSetSendTimeOut(tpl, SEND_TIMEOUT_US);
+    if (download) {
+        // Redirects are followed by httpGet(), one request per host, so a
+        // failure names its host instead of disappearing inside libSceHttp.
+        int a = httpSetAutoRedirect(tpl, 0);
+        int h = httpSetResponseHeaderMaxSize(tpl, RESPONSE_HEADER_MAX);
+        if (a < 0 || h < 0)
+            ulog("  request options: auto redirect off 0x%08X, header limit 0x%08X", (unsigned)a, (unsigned)h);
+    }
+    int conn = sceHttpCreateConnectionWithURL(tpl, url.c_str(), true);
+    if (conn < 0) {
+        f.step = "prepare request (connection)";
+        f.sceCode = conn;
+        error = codeText("Could not open an HTTPS connection to " + f.host, conn);
+        sceHttpDeleteTemplate(tpl);
+        return HOP_FAILED;
+    }
+    int req = sceHttpCreateRequestWithURL(conn, ORBIS_METHOD_GET, url.c_str(), 0);
+    if (req < 0) {
+        f.step = "prepare request";
+        f.sceCode = req;
+        error = codeText("Could not create the HTTPS request", req);
         sceHttpDeleteConnection(conn);
         sceHttpDeleteTemplate(tpl);
-        if (!follow) break;
-        if (hop == 5) error = "GitHub redirected too many times";
+        return HOP_FAILED;
     }
-    return ok;
+    if (accept) sceHttpAddRequestHeader(req, "Accept", accept, 0);
+    HopResult result = HOP_FAILED;
+    int code = 0;
+    int r = sceHttpSendRequest(req, NULL, 0);
+    if (r < 0) {
+        // DNS lookup, TCP connect, the TLS handshake and sending all happen here.
+        f.step = "connect and send (DNS, TCP, TLS)";
+        f.sceCode = r;
+        int en = 0;
+        if (sceHttpGetLastErrno(req, &en) >= 0) f.netErrno = en;
+        if (isTlsError(r)) {
+            int32_t se = 0;
+            uint32_t sd = 0;
+            if (httpsGetSslError(req, &se, &sd) >= 0) { f.sslError = se; f.sslDetail = sd; }
+        }
+        error = sendErrorText(f.host, r);
+    } else if ((r = sceHttpGetStatusCode(req, &code)) < 0) {
+        f.step = "read HTTP status";
+        f.sceCode = r;
+        error = codeText(f.host + " sent no valid response", r);
+    } else {
+        f.httpCode = code;
+        if (isRedirect(code)) {
+            next = headerLocation(req);
+            if (next.compare(0, 8, "https://") != 0) {
+                f.step = "follow redirect";
+                error = f.host + " sent a redirect without a valid https:// destination";
+            } else {
+                result = HOP_REDIRECT;
+            }
+        } else if (code != 200) {
+            f.step = "HTTP status";
+            error = httpError(code, releaseQuery);
+        } else {
+            int lenType = ORBIS_HTTP_CONTENTLEN_NOT_FOUND;
+            size_t length = 0;
+            contentLength = 0;
+            if (sceHttpGetResponseContentLength(req, &lenType, &length) == 0 && lenType == ORBIS_HTTP_CONTENTLEN_EXIST)
+                contentLength = (uint64_t)length;
+            uint64_t received = 0;
+            for (;;) {
+                int count = sceHttpReadData(req, buffer.data(), (uint32_t)buffer.size());
+                if (count < 0) {
+                    f.step = "receive data";
+                    f.sceCode = count;
+                    int en = 0;
+                    if (sceHttpGetLastErrno(req, &en) >= 0) f.netErrno = en;
+                    error = codeText("The connection to " + f.host + " was interrupted after " +
+                                     std::to_string(received) + " bytes", count);
+                    break;
+                }
+                if (count == 0) {
+                    if (contentLength && received != contentLength) {
+                        f.step = "receive data";
+                        error = "The response from " + f.host + " was incomplete (" + std::to_string(received) +
+                                " of " + std::to_string(contentLength) + " bytes)";
+                    } else {
+                        result = HOP_DONE;
+                    }
+                    break;
+                }
+                if (!sink(buffer.data(), (size_t)count)) {
+                    f.step = "write file";
+                    error = "Could not save downloaded data";
+                    break;
+                }
+                received += (uint64_t)count;
+                setProgress(received, contentLength);
+            }
+        }
+    }
+    sceHttpDeleteRequest(req);
+    sceHttpDeleteConnection(conn);
+    sceHttpDeleteTemplate(tpl);
+    return result;
+}
+
+// GET `initialUrl` and stream the body into `sink`. Downloads (releaseQuery
+// false) follow redirects here, one logged request per host, and retry a
+// request once with the bundled CA certificates after a TLS failure.
+static bool httpGet(const std::string& initialUrl, const char* accept,
+                    const std::function<bool(const void*, size_t)>& sink,
+                    uint64_t& contentLength, int& httpCode, std::string& error, Failure& f, bool releaseQuery) {
+    contentLength = 0;
+    httpCode = 0;
+    f = Failure();
+    int http = -1, initCode = 0;
+    if (!netInit(http, error, initCode)) {
+        f.step = "network start-up";
+        f.sceCode = initCode;
+        ulog("network start-up failed: %s", error.c_str());
+        return false;
+    }
+    const bool download = !releaseQuery;
+    std::vector<unsigned char> buffer(READ_CHUNK);   // heap, never the worker's stack
+    std::string url = initialUrl;
+    bool certRetried = false;
+    int certLoad = 0;
+    int redirects = 0;
+    for (;;) {
+        Failure hop;
+        hop.request = redirects + 1;
+        std::string next;
+        HopResult r = runHop(http, url, accept, download, releaseQuery, buffer, sink, contentLength, next, hop, error);
+        hop.certRetry = certRetried;
+        hop.certLoad = certLoad;
+        httpCode = hop.httpCode;
+        char codeBuf[32] = "";
+        if (hop.sceCode) snprintf(codeBuf, sizeof(codeBuf), ", SCE 0x%08X", (unsigned)hop.sceCode);
+        ulog("request %d: %s -> HTTP %d%s%s%s", hop.request, withoutQuery(url).c_str(), hop.httpCode, codeBuf,
+             r == HOP_REDIRECT ? ", redirect to " : (r == HOP_DONE ? ", done" : ", failed: "),
+             r == HOP_REDIRECT ? hostOf(next).c_str() : (r == HOP_DONE ? "" : error.c_str()));
+        if (r == HOP_DONE) return true;
+        if (r == HOP_REDIRECT) {
+            if (++redirects > MAX_REDIRECTS) {
+                f = hop;
+                f.step = "follow redirect";
+                error = "GitHub redirected too many times";
+                return false;
+            }
+            url = next;
+            continue;
+        }
+        if (download && !certRetried && hop.httpCode == 0 && isTlsError(hop.sceCode)) {
+            // The console refused the TLS session with this host. Add the bundled
+            // Let's Encrypt CAs to the trusted list and try this request once more.
+            certRetried = true;
+            certLoad = loadBundledCerts(http);
+            ulog("TLS failure with %s (TLS error %d, detail 0x%08X): bundled CA certificates loaded, result 0x%08X",
+                 hop.host.c_str(), hop.sslError, (unsigned)hop.sslDetail, (unsigned)certLoad);
+            if (certLoad >= 0) {
+                contentLength = 0;
+                continue;
+            }
+            hop.certRetry = true;
+            hop.certLoad = certLoad;
+        }
+        f = hop;
+        return false;
+    }
 }
 
 // ------------------------------------------------------------------ JSON
@@ -416,26 +759,33 @@ static std::string versionLabel(const std::string& name) {
 // Workers touch only the updater's own state above (under g_mutex), never UI
 // objects, so a worker that outlives the Settings screen is harmless.
 static void checkWorker() {
+    ulogStart("update check");
     setState(CHECKING, "Checking GitHub Releases...");
     std::string body, error;
     uint64_t len = 0;
     int code = 0;
     bool tooBig = false;
+    Failure fail;
     bool ok = httpGet(RELEASE_API, "application/vnd.github+json", [&](const void* p, size_t n) {
         if (body.size() + n > MAX_RELEASE_JSON) { tooBig = true; return false; }
         body.append((const char*)p, n);
         return true;
-    }, len, code, error, true);
+    }, len, code, error, fail, true);
     if (!ok) {
-        if (tooBig) error = "The release description from GitHub was too large";
-        printf("[AS5 updater] check failed (HTTP %d): %s\n", code, error.c_str());
-        setState(FAILED, error.empty() ? "Could not check for updates" : error);
+        if (tooBig) {
+            error = "The release description from GitHub was too large";
+            fail.step = "read release description";
+        }
+        std::string detail = failureDetail(fail);
+        ulog("check failed: %s | %s", error.c_str(), detail.c_str());
+        setFailed(error.empty() ? "Could not check for updates" : error, detail);
         return;
     }
     ReleaseInfo info;
     if (!parseRelease(body, info)) {
-        printf("[AS5 updater] invalid release JSON (%u bytes)\n", (unsigned)body.size());
-        setState(FAILED, "GitHub sent an incomplete or invalid release description. Try again.");
+        ulog("invalid release JSON (%u bytes)", (unsigned)body.size());
+        setFailed("GitHub sent an incomplete or invalid release description. Try again.",
+                  "Step: read release description; " + std::to_string(body.size()) + " bytes from api.github.com");
         return;
     }
     std::string url;
@@ -445,12 +795,13 @@ static void checkWorker() {
     std::string title = info.name.empty() ? info.tag : info.name;
     Version remote = parseVersion(title), local = parseVersion(CURRENT_VERSION);
     if (!remote.ok) {
+        ulog("release title without a version: %s", title.c_str());
         setState(FAILED, "The AS5 release \"" + title + "\" does not name a version");
         return;
     }
     std::string label = versionLabel(title);
-    printf("[AS5 updater] installed %s, release %s, pkg %s\n", CURRENT_VERSION, label.c_str(),
-           url.empty() ? "(none)" : url.c_str());
+    ulog("installed %s, release %s, pkg %s", CURRENT_VERSION, label.c_str(),
+         url.empty() ? "(none)" : withoutQuery(url).c_str());
     int cmp = local.ok ? compareVersions(remote, local) : 1;
     if (cmp <= 0) {
         std::lock_guard<std::mutex> lock(g_mutex);
@@ -467,24 +818,48 @@ static void checkWorker() {
 }
 
 static void downloadWorker(const std::string& url) {
+    ulogStart("update download");
+    ulog("package %s", withoutQuery(url).c_str());
     setState(DOWNLOADING, "Downloading update...");
     mkdir("/data/AS5", 0777);
-    mkdir("/data/AS5/updates", 0777);
+    if (mkdir("/data/AS5/updates", 0777) != 0) {
+        int err = errno;
+        if (err != EEXIST) ulog("mkdir /data/AS5/updates: errno %d (%s)", err, strerror(err));
+    }
     FILE* f = fopen(PART_PATH, "wb");
-    if (!f) { setState(FAILED, "Cannot create /data/AS5/updates"); return; }
-    std::string error;
+    if (!f) {
+        int err = errno;
+        std::string detail = std::string("Step: create ") + PART_PATH + "; errno " + std::to_string(err) + " (" + strerror(err) + ")";
+        ulog("%s", detail.c_str());
+        setFailed("Cannot create the update file in /data/AS5/updates", detail);
+        return;
+    }
+    std::string error, detail;
     uint64_t length = 0;
-    int code = 0;
+    int code = 0, writeErr = 0;
+    Failure fail;
     bool ok = httpGet(url, "application/octet-stream", [&](const void* p, size_t n) {
-        return fwrite(p, 1, n, f) == n;
-    }, length, code, error, false);
+        if (fwrite(p, 1, n, f) == n) return true;
+        writeErr = errno;
+        return false;
+    }, length, code, error, fail, false);
     bool closed = fclose(f) == 0;
-    if (ok && !closed) { ok = false; error = "Could not save downloaded data"; }
+    int closeErr = closed ? 0 : errno;
+    if (!ok) {
+        detail = failureDetail(fail);
+        if (fail.step == "write file" && writeErr) detail += "; write errno " + std::to_string(writeErr) + " (" + strerror(writeErr) + ")";
+    } else if (!closed) {
+        ok = false;
+        error = "Could not save downloaded data";
+        detail = std::string("Step: close ") + PART_PATH + "; errno " + std::to_string(closeErr);
+    }
     if (ok) {
         struct stat st;
-        if (stat(PART_PATH, &st) != 0 || st.st_size <= 4 || (length && (uint64_t)st.st_size != length)) {
+        long long have = stat(PART_PATH, &st) == 0 ? (long long)st.st_size : -1;
+        if (have <= 4 || (length && (uint64_t)have != length)) {
             ok = false;
             error = "Downloaded file size did not match the server response";
+            detail = "Step: verify size; file " + std::to_string(have) + " bytes, server said " + std::to_string(length) + " bytes";
         } else {
             FILE* check = fopen(PART_PATH, "rb");
             unsigned char magic[4] = {0, 0, 0, 0};
@@ -493,23 +868,34 @@ static void downloadWorker(const std::string& url) {
             if (n != 4 || magic[0] != 0x7f || magic[1] != 'C' || magic[2] != 'N' || magic[3] != 'T') {
                 ok = false;
                 error = "The downloaded file is not a valid PS4 PKG";
+                char b[128];
+                snprintf(b, sizeof(b), "Step: verify PKG header; first bytes %02X %02X %02X %02X (expected 7F 43 4E 54)",
+                         magic[0], magic[1], magic[2], magic[3]);
+                detail = b;
             }
         }
     }
     if (ok) {
         remove(PACKAGE_PATH);
-        if (rename(PART_PATH, PACKAGE_PATH) != 0) { ok = false; error = "Could not finalize the PKG file"; }
+        if (rename(PART_PATH, PACKAGE_PATH) != 0) {
+            int err = errno;
+            ok = false;
+            error = "Could not finalize the PKG file";
+            detail = std::string("Step: rename to ") + PACKAGE_PATH + "; errno " + std::to_string(err);
+        }
     }
     if (!ok) {
         remove(PART_PATH);
-        printf("[AS5 updater] download failed (HTTP %d): %s\n", code, error.c_str());
-        setState(FAILED, error.empty() ? "Update download failed" : error);
+        ulog("download failed: %s | %s", error.c_str(), detail.c_str());
+        setFailed(error.empty() ? "Update download failed" : error, detail);
     } else {
+        ulog("download complete: %llu bytes saved as %s", (unsigned long long)length, PACKAGE_PATH);
         std::lock_guard<std::mutex> lock(g_mutex);
         g_status.state = DOWNLOADED;
         g_status.message = "Update downloaded. Ready for installation handoff.";
         g_status.packagePath = PACKAGE_PATH;
         g_status.hasPackage = true;
+        g_status.detail.clear();
     }
 }
 
@@ -563,6 +949,7 @@ bool checkAsync() {
         std::lock_guard<std::mutex> lock(g_mutex);
         g_status.state = CHECKING;
         g_status.message = "Starting update check";
+        g_status.detail.clear();
         g_status.received = g_status.total = 0;
     }
     Job* job = new (std::nothrow) Job();
@@ -588,6 +975,7 @@ bool downloadAsync() {
         url = g_downloadUrl;
         g_status.state = DOWNLOADING;
         g_status.message = "Starting download";
+        g_status.detail.clear();
         g_status.received = g_status.total = 0;
     }
     Job* job = new (std::nothrow) Job();

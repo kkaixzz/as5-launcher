@@ -217,7 +217,12 @@ static std::vector<ui::Row> buildRows() {
             progress = "Downloading: " + ui::bytes(u.received);
         }
         rows.push_back(infoRow("Installed version", std::string("AS5 ") + AS5_VERSION));
-        rows.push_back(infoRow("Update status", progress, u.version.empty() ? "" : "Release: " + u.version));
+        // A failed check or download names its step, host, HTTP status and SCE
+        // error code here; every step is also written to /data/AS5/update.log.
+        std::string statusNote = u.version.empty() ? std::string() : "Release: " + u.version;
+        if (u.state == updater::FAILED && !u.detail.empty())
+            statusNote += (statusNote.empty() ? std::string() : std::string(". ")) + u.detail + ". Log: /data/AS5/update.log";
+        rows.push_back(infoRow("Update status", progress, statusNote));
         rows.push_back(actionRow("Check for updates", [] {
             if (!updater::checkAsync()) showToast("An update task is already running");
             else showToast("Checking GitHub Releases...");
