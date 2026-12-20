@@ -37,8 +37,8 @@ jobs:
         run: |
           git tag -f as5-rebuild-latest "$GITHUB_SHA"
           git push origin refs/tags/as5-rebuild-latest --force
-          gh release view as5-rebuild-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create as5-rebuild-latest --repo "$GITHUB_REPOSITORY" --title "AS5 v2.1.1-dev" --notes "AS5 development build. Test before daily use." --prerelease
-          gh release edit as5-rebuild-latest --repo "$GITHUB_REPOSITORY" --title "AS5 v2.1.1-dev" --notes "AS5 development build. Test before daily use."
+          gh release view as5-rebuild-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create as5-rebuild-latest --repo "$GITHUB_REPOSITORY" --title "AS5 v2.1.2-dev" --notes "AS5 development build. Test before daily use." --prerelease
+          gh release edit as5-rebuild-latest --repo "$GITHUB_REPOSITORY" --title "AS5 v2.1.2-dev" --notes "AS5 development build. Test before daily use."
           gh release upload as5-rebuild-latest out/*.pkg --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Publish release v2.0.0
