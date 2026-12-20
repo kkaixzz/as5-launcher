@@ -45,6 +45,9 @@ $(CONTENT_ID).pkg: pkg.gp4
 
 pkg.gp4: eboot.bin sce_sys/param.sfo sce_sys/icon0.png
 	$(TOOLBIN)/create-gp4 -out $@ --content-id=$(CONTENT_ID) --files "$(PKGFILES)"
+	# create-gp4 drops or misplaces nested folders such as assets/audio/boot,
+	# which makes PkgTool.Core fail with "Sequence contains no elements".
+	python3 ci/fix_gp4.py $@
 
 sce_sys/param.sfo: Makefile
 	mkdir -p sce_sys
