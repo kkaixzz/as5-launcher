@@ -7,6 +7,7 @@
 #include "audio.h"
 #include "input.h"
 #include "platform.h"
+#include "games_ui.h"
 #include <math.h>
 #include <stdio.h>
 #include <ctype.h>
@@ -16,7 +17,7 @@ namespace as5 {
 
 enum { TAB_GAMES, TAB_MEDIA, TAB_COUNT };
 enum {
-    ID_TAB = 10, ID_SEARCH = 20, ID_GEAR = 21, ID_AVATAR = 22,
+    ID_TAB = 10, ID_SEARCH = 20, ID_GEAR = 21, ID_AVATAR = 22, ID_MY_GAMES = 23,
     ID_PLAY = 30, ID_MORE = 31, ID_SORT = 40, ID_FIND = 41,
     ID_TILE = 1000, ID_LIBTILE = 1999, ID_CARD = 3000, ID_GRID = 5000
 };
@@ -157,9 +158,9 @@ static void topBar(int a) {
     gfx::fillCircle(A.cv, rx - 6, y + 50, 10, ui::BLACK, a);
     gfx::fillCircle(A.cv, rx - 6, y + 50, 7, ui::GREEN, a);
     rx -= 100;
-    int ids[2] = { ID_GEAR, ID_SEARCH };
-    int ics[2] = { ui::IC_GEAR, ui::IC_SEARCH };
-    for (int i = 0; i < 2; i++) {
+    int ids[3] = { ID_GEAR, ID_SEARCH, ID_MY_GAMES };
+    int ics[3] = { ui::IC_GEAR, ui::IC_SEARCH, ui::IC_LIBRARY };
+    for (int i = 0; i < 3; i++) {
         bool f = s_focus.is(ids[i]);
         s_focus.add(ids[i], G_TOP, rx - 60, y - 4, 60, 60);
         if (f) gfx::fillCircle(A.cv, rx - 30, y + 26, 34, ui::WHITE, a);
@@ -258,6 +259,7 @@ static void homeView(bool in) {
             else if (f == ID_SEARCH) { audio::play(audio::SFX_SELECT); openSearch(); }
             else if (f == ID_GEAR) { audio::play(audio::SFX_SELECT); settingsEnter(0); go(Screen::Settings); }
             else if (f == ID_AVATAR) { audio::play(audio::SFX_SELECT); profileMenu(); }
+            else if (f == ID_MY_GAMES) { audio::play(audio::SFX_SELECT); gamesUiOpen(); }
             else if (f == ID_LIBTILE) { audio::play(audio::SFX_SELECT); homeOpenLibrary(""); }
             else if (f >= ID_TILE && f < ID_TILE + n) launchTitle(row[f - ID_TILE]);
             else if (f == ID_PLAY && hero) launchTitle(hero);
@@ -444,6 +446,7 @@ void homeFrame(bool in) {
         s_gen = A.libGen;
         for (int t = 0; t < TAB_COUNT; t++) s_sizes[t].clear();
     }
+    if (gamesUiActive()) { gamesUiFrame(in); return; }
     if (s_library) libraryView(in);
     else homeView(in);
 }
