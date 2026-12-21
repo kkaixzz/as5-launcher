@@ -880,9 +880,12 @@ bool saveLibraryCache(const Library& lib) {
     }
     // An inaccessible scan is not evidence that the installed library is empty.
     // Keep the last known-good cache until at least one discovery source answers.
-    if (lib.games.empty() && lib.media.empty() &&
-        lib.source.find("no readable title source") == 0) {
-        printf("[AS5] preserving existing game cache: all discovery sources unavailable\n");
+    const bool scanIsNonAuthoritative =
+        lib.source.find("no readable title source") == 0 ||
+        lib.source.find("app.db only; installation paths unavailable") == 0;
+    if (lib.games.empty() && lib.media.empty() && scanIsNonAuthoritative) {
+        printf("[AS5] preserving existing game cache: installation discovery is non-authoritative (%s)\n",
+               lib.source.c_str());
         return false;
     }
 
