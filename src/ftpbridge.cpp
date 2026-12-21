@@ -192,27 +192,46 @@ bool exportUserAppsJson(std::string& detail) {
     std::string line;
     int code = response(ctl, line);
     if (code != 220) { close(ctl); detail = "FTP server did not send a ready response."; return false; }
-    // GoldHEN clients configured with empty username/password may connect
-    // without issuing USER/PASS at all. Try a harmless session command first.
-    // A 200 response to TYPE A confirms an unauthenticated session is ready.
+    // Try the no-login session first, then blank and anonymous credentials.
     code = command(ctl, "TYPE A", line);
     bool sessionReady = (code == 200);
+    int lastCode = code;
+    std::string lastReply = line;
     if (!sessionReady) {
-        // Fall back to the standard anonymous FTP handshake for configurations
-        // that require USER/PASS.
-        code = command(ctl, "USER anonymous", line);
-        if (code == 331) code = command(ctl, "PASS", line);
-        sessionReady = (code == 230);
-        if (!sessionReady) {
-            code = command(ctl, "USER anonymous", line);
-            if (code == 331) code = command(ctl, "PASS anonymous@", line);
-            sessionReady = (code == 230);
+        code = command(ctl, "USER", line);
+        lastCode = code; lastReply = line;
+        if (code == 331) {
+            code = command(ctl, "PASS", line);
+            lastCode = code; lastReply = line;
         }
-        if (sessionReady && command(ctl, "TYPE A", line) != 200) sessionReady = false;
+        sessionReady = (code == 230);
+    }
+    if (!sessionReady) {
+        code = command(ctl, "USER anonymous", line);
+        lastCode = code; lastReply = line;
+        if (code == 331) {
+            code = command(ctl, "PASS", line);
+            lastCode = code; lastReply = line;
+        }
+        sessionReady = (code == 230);
+    }
+    if (!sessionReady) {
+        code = command(ctl, "USER anonymous", line);
+        lastCode = code; lastReply = line;
+        if (code == 331) {
+            code = command(ctl, "PASS anonymous@", line);
+            lastCode = code; lastReply = line;
+        }
+        sessionReady = (code == 230);
+    }
+    if (sessionReady) {
+        code = command(ctl, "TYPE A", line);
+        lastCode = code; lastReply = line;
+        sessionReady = (code == 200);
     }
     if (!sessionReady) {
         close(ctl);
-        detail = "GoldHEN FTP did not accept commands without login or the anonymous login fallback.";
+        detail = "FTP login failed (reply " + std::to_string(lastCode) + "): " + lastReply;
         return false;
     }
     code = command(ctl, "PASV", line);
