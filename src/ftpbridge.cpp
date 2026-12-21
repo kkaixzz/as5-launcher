@@ -12,6 +12,8 @@
 #include <arpa/inet.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <orbis/libkernel.h>
+#include <mutex>
 
 namespace ftpbridge {
 static const char* HOST_FILE = "/data/AS5/ftp/host.txt";
@@ -278,6 +280,67 @@ bool exportUserAppsJson(std::string& detail) {
     }
     detail = "Created /data/AS5/library/games.json with " + std::to_string(ids.size()) +
              " installed title ID(s). Names will be enriched when metadata is available.";
+    return true;
+}
+
+
+static std::mutex s_exportMutex;
+static bool s_exportBusy = false;
+static bool s_exportReady = false;
+static bool s_exportOk = false;
+static std::string s_exportDetail;
+
+static void* exportWorker(void*) {
+    std::string detail;
+    bool ok = exportUserAppsJson(detail);
+    {
+        std::lock_guard<std::mutex> lock(s_exportMutex);
+        s_exportOk = ok;
+        s_exportDetail = detail;
+        s_exportReady = true;
+        s_exportBusy = false;
+    }
+    return nullptr;
+}
+
+bool startExportUserAppsJson(std::string& error) {
+    std::lock_guard<std::mutex> lock(s_exportMutex);
+    if (s_exportBusy) { error = "The FTP game export is already running."; return false; }
+    s_exportBusy = true;
+    s_exportReady = false;
+    s_exportDetail.clear();
+    OrbisPthreadAttr attr;
+    int r = scePthreadAttrInit(&attr);
+    if (r < 0) {
+        s_exportBusy = false;
+        error = "AS5 could not initialize the FTP worker.";
+        return false;
+    }
+    scePthreadAttrSetstacksize(&attr, 256 * 1024);
+    OrbisPthread thread;
+    r = scePthreadCreate(&thread, &attr, exportWorker, nullptr, "AS5FtpExport");
+    scePthreadAttrDestroy(&attr);
+    if (r < 0) {
+        s_exportBusy = false;
+        error = "AS5 could not start the FTP worker.";
+        return false;
+    }
+    scePthreadDetach(thread);
+    error.clear();
+    return true;
+}
+
+bool exportBusy() {
+    std::lock_guard<std::mutex> lock(s_exportMutex);
+    return s_exportBusy;
+}
+
+bool takeExportResult(bool& ok, std::string& detail) {
+    std::lock_guard<std::mutex> lock(s_exportMutex);
+    if (!s_exportReady) return false;
+    ok = s_exportOk;
+    detail = s_exportDetail;
+    s_exportReady = false;
     return true;
 }
 
