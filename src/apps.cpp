@@ -601,27 +601,17 @@ static bool nameLess(const AppEntry& a, const AppEntry& b) {
 // its payload is not installed. Only user-app payload directories (internal or
 // extended storage) qualify for the installed Games/Media lists.
 static bool isInstalledTitle(const AppEntry& a) {
-    // Prefer the exact metadata path supplied by app.db. On some firmware
-    // layouts the package process cannot enumerate /user/app, while the
-    // metadata path recorded in the app database remains readable.
+    // app.db's metaDataPath points to metadata, not necessarily an installed
+    // payload. Only trust an explicit /user/app listing or a visible payload
+    // directory. This prevents PS Plus/library entitlements from appearing.
+    if (a.installedVerified) return true;
     const std::string dirs[] = {
-        a.metaDir,
         "/user/app/" + a.id,
         "/mnt/ext0/user/app/" + a.id
     };
     for (const auto& path : dirs) {
-        if (path.empty()) continue;
         struct stat st;
-        if (stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
-            // A metadata directory is valid evidence only when it contains
-            // title metadata or artwork; a bare stale path is not sufficient.
-            if (path == a.metaDir) {
-                if (fileExists(path + "/param.sfo") || fileExists(path + "/icon0.png"))
-                    return true;
-            } else {
-                return true;
-            }
-        }
+        if (stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) return true;
     }
     return false;
 }
