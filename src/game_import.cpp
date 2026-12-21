@@ -51,10 +51,12 @@ int importGameJson(std::vector<AppEntry>& out, std::map<std::string, unsigned lo
             if(a.name.empty() && !name.empty()) a.name=name;
             if(a.category.empty() && !category.empty()) a.category=category;
             if(a.version.empty() && !version.empty()) a.version=version;
+            a.installedVerified=true;
             found=true; break;
         }
         if(!found) {
             AppEntry a; a.id=id; a.name=name; a.category=category; a.version=version;
+            a.installedVerified=true;
             out.push_back(std::move(a)); added++;
         }
         const as5::json::Value* sz=item.get("size_bytes");
