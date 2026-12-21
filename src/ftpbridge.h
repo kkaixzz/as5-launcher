@@ -9,4 +9,8 @@ bool saveHost(const std::string& value, std::string& error);
 bool downloadAppDb(std::string& detail);
 // Explicit, read-only FTP folder listing that writes games.json into AS5 storage.
 bool exportUserAppsJson(std::string& detail);
+// Run the blocking FTP export away from the UI thread.
+bool startExportUserAppsJson(std::string& error);
+bool exportBusy();
+bool takeExportResult(bool& ok, std::string& detail);
 }
