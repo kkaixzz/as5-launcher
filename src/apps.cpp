@@ -12,6 +12,7 @@
 // per-source summary in Library::report (Settings > Storage).
 #include "apps.h"
 #include "version.h"
+#include "ftpbridge.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -190,7 +191,7 @@ static void logRoot() {
 }
 
 #ifdef NGL_USE_SQLITE
-static const char* APP_DB = "/system_data/priv/mms/app.db";
+static std::string APP_DB = "/system_data/priv/mms/app.db";
 
 static bool safeIdentifier(const std::string& s) {
     if (s.empty() || s.size() > 64) return false;
@@ -241,10 +242,10 @@ static int findColumn(const std::vector<std::string>& cols, const char* name) {
 // file can be reached at all (and the errno if not) before SQLite is involved,
 // and whether it is in WAL mode (this build's SQLite omits WAL support).
 static void probeAppDbFile() {
-    FILE* f = fopen(APP_DB, "rb");
+    FILE* f = fopen(APP_DB.c_str(), "rb");
     if (!f) {
         int err = errno;
-        summary("app.db file", "cannot open " + std::string(APP_DB) + ": " + errText(err));
+        summary("app.db file", "cannot open " + APP_DB + ": " + errText(err));
         return;
     }
     unsigned char h[100];
@@ -267,10 +268,11 @@ static void probeAppDbFile() {
 // SQLite opens lazily, so a database only counts as open once the table list
 // query has really read it.
 static sqlite3* openAppDb(std::vector<std::string>& tables) {
-    struct Try { const char* label; const char* path; int flags; };
+    std::string immutablePath = "file:" + APP_DB + "?immutable=1";
+    struct Try { const char* label; std::string path; int flags; };
     const Try tries[2] = {
-        { "immutable", "file:/system_data/priv/mms/app.db?immutable=1", SQLITE_OPEN_READONLY | SQLITE_OPEN_URI },
-        { "read-only", "/system_data/priv/mms/app.db", SQLITE_OPEN_READONLY },
+        { "immutable", immutablePath, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI },
+        { "read-only", APP_DB, SQLITE_OPEN_READONLY },
     };
     // PS4 firmware commonly exposes the primary table as exactly
     // tbl_appbrowse (not tbl_appbrowse_*). Also accept firmware-suffixed variants.
@@ -281,7 +283,7 @@ static sqlite3* openAppDb(std::vector<std::string>& tables) {
     for (const Try& t : tries) {
         std::string place = std::string("app.db open (") + t.label + ")";
         sqlite3* db = nullptr;
-        int rc = sqlite3_open_v2(t.path, &db, t.flags, nullptr);
+        int rc = sqlite3_open_v2(t.path.c_str(), &db, t.flags, nullptr);
         if (rc != SQLITE_OK) {
             summary(place, "failed: rc " + std::to_string(rc) + " " + (db ? sqlite3_errmsg(db) : sqlite3_errstr(rc)));
             if (db) sqlite3_close(db);
@@ -324,6 +326,16 @@ static sqlite3* openAppDb(std::vector<std::string>& tables) {
 // Reads every tbl_appbrowse table (one per user on most firmwares) and merges
 // the rows by title ID. Returns the number of distinct titles added.
 static int readAppDb(std::vector<AppEntry>& out, std::map<std::string, unsigned long long>& dbSize) {
+    // Prefer a fresh read-only copy from the explicitly configured local GoldHEN
+    // FTP service. If it is unavailable, retain the original in-process path.
+    std::string ftpNote;
+    if (ftpbridge::downloadAppDb(ftpNote)) {
+        APP_DB = "/data/AS5/ftp/app.db";
+        summary("GoldHEN FTP bridge", ftpNote);
+    } else {
+        APP_DB = "/system_data/priv/mms/app.db";
+        summary("GoldHEN FTP bridge", ftpNote);
+    }
     probeAppDbFile();
     std::vector<std::string> tables;
     sqlite3* db = openAppDb(tables);
