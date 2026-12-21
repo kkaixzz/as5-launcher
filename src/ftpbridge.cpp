@@ -122,8 +122,17 @@ bool downloadAppDb(std::string& detail) {
     int code = response(ctl, line);
     if (code != 220) { close(ctl); detail = "FTP server did not send a ready response."; return false; }
     code = command(ctl, "USER anonymous", line);
-    if (code == 331) code = command(ctl, "PASS as5@local", line);
-    if (code != 230) { close(ctl); detail = "FTP anonymous login was rejected."; return false; }
+    if (code == 331) {
+        // GoldHEN accepts anonymous FTP without credentials. Try a blank
+        // password first, matching clients configured with empty login fields.
+        code = command(ctl, "PASS", line);
+        // Some FTP clients supply the conventional anonymous email string.
+        if (code != 230) {
+            code = command(ctl, "USER anonymous", line);
+            if (code == 331) code = command(ctl, "PASS anonymous@", line);
+        }
+    }
+    if (code != 230) { close(ctl); detail = "FTP anonymous login was rejected (blank and standard anonymous login tried)."; return false; }
     if (command(ctl, "TYPE I", line) != 200) { close(ctl); detail = "FTP server refused binary transfer mode."; return false; }
     code = command(ctl, "PASV", line);
     std::string dataIp; int dataPort = 0;
