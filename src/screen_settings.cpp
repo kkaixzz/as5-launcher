@@ -277,10 +277,16 @@ static std::vector<ui::Row> buildRows() {
                 }
             });
         }, "", "Use the PS4's LAN IP from your network settings. GoldHEN FTP must be enabled on port 2121."));
-        rows.push_back(actionRow("Test FTP and rebuild game list", [] {
-            rescanLibrary();
-            showToast("Testing FTP and scanning installed titles...");
-        }, A.scanning ? "Working..." : "", "Downloads app.db read-only into /data/AS5/ftp, then scans the local copy."));
+        rows.push_back(actionRow("Generate JSON + rebuild game list", [] {
+            std::string detail;
+            if (ftpbridge::exportUserAppsJson(detail)) {
+                showToast("games.json created; importing titles...");
+                rescanLibrary();
+            } else {
+                dialogOpen("FTP game export", detail, { "OK" }, nullptr);
+                audio::play(audio::SFX_ERROR);
+            }
+        }, A.scanning ? "Working..." : "", "Lists title-ID folders in /user/app over read-only GoldHEN FTP, creates /data/AS5/library/games.json, then imports it. No console files are changed."));
         rawgSettingsRows(rows);
         break;
     case CAT_NOTIFICATIONS:
