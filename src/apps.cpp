@@ -444,7 +444,16 @@ std::string testAppDatabase() {
         }
 
         sqlite3* db = nullptr;
-        int rc = sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nullptr);
+        // Open an imported snapshot as immutable first. This avoids journal,
+        // lock and sidecar-file requirements for a read-only copied database.
+        std::string uri = std::string("file:") + path + "?immutable=1";
+        int rc = sqlite3_open_v2(uri.c_str(), &db,
+                                 SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nullptr);
+        std::string firstError = (rc == SQLITE_OK || !db) ? std::string() : sqlite3_errmsg(db);
+        if (rc != SQLITE_OK) {
+            if (db) { sqlite3_close(db); db = nullptr; }
+            rc = sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nullptr);
+        }
         if (rc != SQLITE_OK || !db) {
             std::string why = db ? sqlite3_errmsg(db) : sqlite3_errstr(rc);
             if (db) sqlite3_close(db);
@@ -452,6 +461,7 @@ std::string testAppDatabase() {
             failures += path;
             failures += ": SQLite open failed (";
             failures += why;
+            if (!firstError.empty()) failures += "; immutable attempt: " + firstError;
             failures += ")";
             continue;
         }
