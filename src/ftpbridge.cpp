@@ -121,37 +121,18 @@ bool downloadAppDb(std::string& detail) {
     std::string line;
     int code = response(ctl, line);
     if (code != 220) { close(ctl); detail = "FTP server did not send a ready response."; return false; }
-    // GoldHEN clients commonly leave BOTH username and password empty.
-    // Send an empty USER argument first, then try anonymous variants as fallbacks.
-    code = command(ctl, "USER ", line);
-    std::string blankReply = line;
-    int blankCode = code;
+    code = command(ctl, "USER anonymous", line);
     if (code == 331) {
+        // GoldHEN accepts anonymous FTP without credentials. Try a blank
+        // password first, matching clients configured with empty login fields.
         code = command(ctl, "PASS", line);
-        blankReply = line;
-        blankCode = code;
-    }
-    if (code != 230) {
-        int anonCode = command(ctl, "USER anonymous", line);
-        std::string anonReply = line;
-        if (anonCode == 331) {
-            anonCode = command(ctl, "PASS", line);
-            anonReply = line;
-        }
-        if (anonCode != 230) {
-            anonCode = command(ctl, "USER anonymous", line);
-            if (anonCode == 331) anonCode = command(ctl, "PASS anonymous@", line);
-            anonReply = line;
-        }
-        code = anonCode;
+        // Some FTP clients supply the conventional anonymous email string.
         if (code != 230) {
-            close(ctl);
-            detail = "FTP login rejected. Blank login reply: " + std::to_string(blankCode) +
-                     " " + blankReply + "; anonymous fallback reply: " +
-                     std::to_string(code) + " " + anonReply;
-            return false;
+            code = command(ctl, "USER anonymous", line);
+            if (code == 331) code = command(ctl, "PASS anonymous@", line);
         }
     }
+    if (code != 230) { close(ctl); detail = "FTP anonymous login was rejected (blank and standard anonymous login tried)."; return false; }
     if (command(ctl, "TYPE I", line) != 200) { close(ctl); detail = "FTP server refused binary transfer mode."; return false; }
     code = command(ctl, "PASV", line);
     std::string dataIp; int dataPort = 0;
