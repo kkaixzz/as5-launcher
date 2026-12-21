@@ -198,11 +198,18 @@ bool exportUserAppsJson(std::string& detail) {
     code = command(ctl, "PWD", line);
     bool loggedIn = (code == 257 || code == 250 || code == 200);
     if (!loggedIn) {
+        // Match common GoldHEN FTP clients: anonymous user with an empty
+        // password first, then the conventional anonymous email password.
         code = command(ctl, "USER anonymous", line);
         if (code == 331) code = command(ctl, "PASS", line);
         loggedIn = (code == 230);
+        if (!loggedIn) {
+            code = command(ctl, "USER anonymous", line);
+            if (code == 331) code = command(ctl, "PASS anonymous@", line);
+            loggedIn = (code == 230);
+        }
     }
-    if (!loggedIn) { close(ctl); detail = "GoldHEN FTP did not accept an empty-login session. Check the FTP server settings."; return false; }
+    if (!loggedIn) { close(ctl); detail = "GoldHEN FTP rejected both blank and standard anonymous login. Check the FTP server settings."; return false; }
     if (command(ctl, "TYPE A", line) != 200) { close(ctl); detail = "FTP server refused text listing mode."; return false; }
     code = command(ctl, "PASV", line);
     std::string dataIp; int dataPort = 0;
