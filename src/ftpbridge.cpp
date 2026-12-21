@@ -291,7 +291,7 @@ bool exportUserAppsJson(std::string& detail) {
     bool wrote = fprintf(out, "{\"format\":\"as5-games-v1\",\"source\":\"GoldHEN FTP /user/app\",\"games\":[") > 0;
     for (size_t i = 0; wrote && i < ids.size(); ++i) {
         if (i) wrote = fprintf(out, ",") > 0;
-        if (wrote) wrote = fprintf(out, "{\"title_id\":\"%s\",\"title\":\"%s\",\"installed\":true}", ids[i].c_str(), ids[i].c_str()) > 0;
+        if (wrote) wrote = fprintf(out, "{\"title_id\":\"%s\",\"installed\":true}", ids[i].c_str()) > 0;
     }
     if (wrote) wrote = fprintf(out, "]}\n") > 0;
     bool closed = fclose(out) == 0;
