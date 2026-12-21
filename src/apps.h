@@ -17,6 +17,7 @@ struct AppEntry {
     std::string version;   // param.sfo APP_VER
     unsigned long long sizeBytes = 0;   // app.pkg + patch.pkg when readable
     bool game = false;     // true for games, false for apps / media
+    bool installedVerified = false; // explicitly listed in /user/app by the read-only FTP bridge
     Image icon;            // empty -> AS5 fallback tile
 };
 
