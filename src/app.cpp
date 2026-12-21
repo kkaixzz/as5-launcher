@@ -191,8 +191,11 @@ static void scanThread(bool useCache) {
     scanLibrary(*lib, onScanProgress);
     // An unavailable scan is not evidence that the installed library is empty.
     // Keep the last-known cache/list visible until a discovery source answers.
-    if (lib->source.find("no readable title source") == 0) {
-        printf("[AS5] library scan unavailable; preserving last-known list: %s\n", lib->source.c_str());
+    const bool scanHasNoUsableInstallSource =
+        lib->source.find("no readable title source") == 0 ||
+        lib->source.find("app.db only; installation paths unavailable") == 0;
+    if (lib->games.empty() && lib->media.empty() && scanHasNoUsableInstallSource) {
+        printf("[AS5] library scan is non-authoritative; preserving last-known list: %s\n", lib->source.c_str());
         A.scanning = false;
         return;
     }
@@ -248,7 +251,8 @@ static void adoptLibrary() {
     // populated last-known-good cache with an empty result. The cache remains
     // visibly marked as cached, so users can retry from Settings > Storage.
     if (!lib->fromCache && lib->games.empty() && lib->media.empty() &&
-        lib->source.find("no readable title source") == 0 &&
+        (lib->source.find("no readable title source") == 0 ||
+         lib->source.find("app.db only; installation paths unavailable") == 0) &&
         A.lib.fromCache && (!A.lib.games.empty() || !A.lib.media.empty())) {
         A.lib.report.push_back(std::make_pair(std::string("Cache safety"),
             std::string("Fresh scan had no readable source; previous cached results were preserved. Retry the scan from Settings > Storage.")));
