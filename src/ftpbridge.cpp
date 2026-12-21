@@ -192,25 +192,29 @@ bool exportUserAppsJson(std::string& detail) {
     std::string line;
     int code = response(ctl, line);
     if (code != 220) { close(ctl); detail = "FTP server did not send a ready response."; return false; }
-    // Some GoldHEN FTP configurations allow commands immediately after
-    // greeting when the client leaves both credential fields empty. Probe
-    // the session with PWD first; only fall back to anonymous auth if needed.
-    code = command(ctl, "PWD", line);
-    bool loggedIn = (code == 257 || code == 250 || code == 200);
-    if (!loggedIn) {
-        // Match common GoldHEN FTP clients: anonymous user with an empty
-        // password first, then the conventional anonymous email password.
+    // GoldHEN clients configured with empty username/password may connect
+    // without issuing USER/PASS at all. Try a harmless session command first.
+    // A 200 response to TYPE A confirms an unauthenticated session is ready.
+    code = command(ctl, "TYPE A", line);
+    bool sessionReady = (code == 200);
+    if (!sessionReady) {
+        // Fall back to the standard anonymous FTP handshake for configurations
+        // that require USER/PASS.
         code = command(ctl, "USER anonymous", line);
         if (code == 331) code = command(ctl, "PASS", line);
-        loggedIn = (code == 230);
-        if (!loggedIn) {
+        sessionReady = (code == 230);
+        if (!sessionReady) {
             code = command(ctl, "USER anonymous", line);
             if (code == 331) code = command(ctl, "PASS anonymous@", line);
-            loggedIn = (code == 230);
+            sessionReady = (code == 230);
         }
+        if (sessionReady && command(ctl, "TYPE A", line) != 200) sessionReady = false;
     }
-    if (!loggedIn) { close(ctl); detail = "GoldHEN FTP rejected both blank and standard anonymous login. Check the FTP server settings."; return false; }
-    if (command(ctl, "TYPE A", line) != 200) { close(ctl); detail = "FTP server refused text listing mode."; return false; }
+    if (!sessionReady) {
+        close(ctl);
+        detail = "GoldHEN FTP did not accept commands without login or the anonymous login fallback.";
+        return false;
+    }
     code = command(ctl, "PASV", line);
     std::string dataIp; int dataPort = 0;
     if (code != 227 || !pasvEndpoint(line, dataIp, dataPort)) {
