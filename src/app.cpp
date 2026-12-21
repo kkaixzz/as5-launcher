@@ -589,8 +589,8 @@ int run() {
         applyPrefs();
     }
     audio::start();
-    A.scanning = true;
-    if (!startScan(true)) A.scanning = false;
+    // Library discovery is intentionally paused while the AS5 skeleton and UI
+    // are being stabilized. No startup cache load, filesystem walk or title scan.
 
     A.now = nowSec();
     finishSession(wallTime());   // AS5 restarted after a game: record that session
