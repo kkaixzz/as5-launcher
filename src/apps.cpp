@@ -269,33 +269,71 @@ static void probeAppDbFile() {
 // SQLite opens lazily, so a database only counts as open once the table list
 // query has really read it.
 static sqlite3* openAppDb(std::vector<std::string>& tables) {
-    std::string immutablePath = "file:" + APP_DB + "?immutable=1";
-    struct Try { const char* label; std::string path; int flags; };
-    const Try tries[2] = {
-        { "immutable", immutablePath, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI },
-        { "read-only", APP_DB, SQLITE_OPEN_READONLY },
+    // Prefer the user-supplied snapshot. It is read as bytes and deserialized
+    // into memory because some PS4 VFS builds reject direct read-only opens
+    // even though stdio can read the exact same file.
+    const char* candidates[] = {
+        "/data/AS5/import/app.db",
+        "/system_data/priv/mms/app.db"
     };
-    // PS4 firmware commonly exposes the primary table as exactly
-    // tbl_appbrowse (not tbl_appbrowse_*). Also accept firmware-suffixed variants.
     const char* tableSql =
         "SELECT name FROM sqlite_master WHERE type='table' "
         "AND (name='tbl_appbrowse' OR name LIKE 'tbl_appbrowse_%') "
         "ORDER BY CASE WHEN name='tbl_appbrowse' THEN 0 ELSE 1 END";
-    for (const Try& t : tries) {
-        std::string place = std::string("app.db open (") + t.label + ")";
+    for (const char* path : candidates) {
+        FILE* f = fopen(path, "rb");
+        if (!f) {
+            summary(std::string("app.db ") + path, "not readable; trying next source");
+            continue;
+        }
+        if (fseek(f, 0, SEEK_END) != 0) { fclose(f); continue; }
+        long bytes = ftell(f);
+        rewind(f);
+        if (bytes <= 0 || bytes > 128L * 1024L * 1024L) {
+            fclose(f);
+            summary(std::string("app.db ") + path, "unsupported file size; trying next source");
+            continue;
+        }
+        unsigned char header[16] = {};
+        size_t got = fread(header, 1, sizeof(header), f);
+        if (got != sizeof(header) || memcmp(header, "SQLite format 3", 15) != 0) {
+            fclose(f);
+            summary(std::string("app.db ") + path, "invalid SQLite header; trying next source");
+            continue;
+        }
+        rewind(f);
+        unsigned char* image = (unsigned char*)sqlite3_malloc64((sqlite3_uint64)bytes);
+        if (!image) { fclose(f); summary(std::string("app.db ") + path, "not enough memory"); continue; }
+        size_t loaded = fread(image, 1, (size_t)bytes, f);
+        fclose(f);
+        if (loaded != (size_t)bytes) {
+            sqlite3_free(image);
+            summary(std::string("app.db ") + path, "short read; trying next source");
+            continue;
+        }
         sqlite3* db = nullptr;
-        int rc = sqlite3_open_v2(t.path.c_str(), &db, t.flags, nullptr);
-        if (rc != SQLITE_OK) {
-            summary(place, "failed: rc " + std::to_string(rc) + " " + (db ? sqlite3_errmsg(db) : sqlite3_errstr(rc)));
+        int rc = sqlite3_open(":memory:", &db);
+        if (rc == SQLITE_OK && db) {
+            rc = sqlite3_deserialize(db, "main", image, (sqlite3_int64)bytes,
+                                     (sqlite3_int64)bytes,
+                                     SQLITE_DESERIALIZE_READONLY | SQLITE_DESERIALIZE_FREEONCLOSE);
+            if (rc != SQLITE_OK) sqlite3_free(image);
+        } else {
+            sqlite3_free(image);
+        }
+        if (rc != SQLITE_OK || !db) {
+            std::string why = db ? sqlite3_errmsg(db) : sqlite3_errstr(rc);
             if (db) sqlite3_close(db);
+            summary(std::string("app.db ") + path, "in-memory load failed: " + why);
             continue;
         }
         sqlite3_stmt* st = nullptr;
         rc = sqlite3_prepare_v2(db, tableSql, -1, &st, nullptr);
         if (rc != SQLITE_OK) {
-            summary(place, "opened, but reading the table list failed: rc " + std::to_string(rc) + " " + sqlite3_errmsg(db));
+            std::string why = sqlite3_errmsg(db);
             sqlite3_finalize(st);
             sqlite3_close(db);
+            summary(std::string("app.db ") + path, "schema read failed: " + why);
             continue;
         }
         tables.clear();
@@ -303,22 +341,16 @@ static sqlite3* openAppDb(std::vector<std::string>& tables) {
             const unsigned char* n = sqlite3_column_text(st, 0);
             if (n) tables.push_back((const char*)n);
         }
-        std::string stepErr = rc == SQLITE_DONE ? std::string() : std::string(sqlite3_errmsg(db));
-        int stepRc = rc;
         sqlite3_finalize(st);
-        if (stepRc != SQLITE_DONE) {
-            summary(place, "opened, but the table list stopped: rc " + std::to_string(stepRc) + " " + stepErr);
+        if (rc != SQLITE_DONE || tables.empty()) {
+            std::string why = rc == SQLITE_DONE ? "no compatible app tables" : sqlite3_errmsg(db);
             sqlite3_close(db);
+            summary(std::string("app.db ") + path, why + "; trying next source");
             continue;
         }
-        int allTables = -1;
-        st = nullptr;
-        if (sqlite3_prepare_v2(db, "SELECT count(*) FROM sqlite_master WHERE type='table'", -1, &st, nullptr) == SQLITE_OK &&
-            sqlite3_step(st) == SQLITE_ROW)
-            allTables = sqlite3_column_int(st, 0);
-        sqlite3_finalize(st);
-        summary(place, "ok: " + std::to_string(tables.size()) + " tbl_appbrowse table(s) among " +
-                       std::to_string(allTables) + " tables");
+        APP_DB = path;
+        summary(std::string("app.db source"), std::string(path) + " loaded in memory; " +
+                std::to_string(tables.size()) + " compatible app table(s)");
         return db;
     }
     return nullptr;
@@ -330,8 +362,8 @@ static int readAppDb(std::vector<AppEntry>& out, std::map<std::string, unsigned 
     // Do not perform network I/O during automatic startup scanning.
     // The FTP bridge is tested/imported separately from Settings so an
     // unavailable GoldHEN FTP service cannot stall or destabilize launch.
-    APP_DB = "/system_data/priv/mms/app.db";
-    summary("GoldHEN FTP bridge", "automatic FTP import is paused for startup stability; use Settings > Network to test the bridge.");
+    APP_DB = "/data/AS5/import/app.db";
+    summary("app.db import", "checking /data/AS5/import/app.db first; falling back to the system database when unavailable.");
     probeAppDbFile();
     std::vector<std::string> tables;
     sqlite3* db = openAppDb(tables);
