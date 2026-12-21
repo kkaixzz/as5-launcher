@@ -589,8 +589,19 @@ int run() {
         applyPrefs();
     }
     audio::start();
-    // Library discovery is intentionally paused while the AS5 skeleton and UI
-    // are being stabilized. No startup cache load, filesystem walk or title scan.
+
+    // Start the real library pipeline at launch. The cache is adopted first
+    // when available, then scanLibrary() refreshes it from the imported app.db
+    // and any other readable title sources. Without this, Home remains on its
+    // "Reading your games..." skeleton forever because libReady never becomes true.
+    if (!A.scanning.exchange(true)) {
+        A.scanDone = 0;
+        A.scanTotal = 0;
+        if (!startScan(true)) {
+            A.scanning = false;
+            printf("[AS5] startup library scan could not be started; use Settings > Storage to retry\n");
+        }
+    }
 
     A.now = nowSec();
     finishSession(wallTime());   // AS5 restarted after a game: record that session
