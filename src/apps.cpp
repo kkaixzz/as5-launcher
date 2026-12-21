@@ -597,6 +597,21 @@ static bool nameLess(const AppEntry& a, const AppEntry& b) {
     return x.size() < y.size();
 }
 
+// A row in app.db can represent a purchased/library entitlement even when
+// its payload is not installed. Only user-app payload directories (internal or
+// extended storage) qualify for the installed Games/Media lists.
+static bool isInstalledTitle(const std::string& id) {
+    const std::string dirs[] = {
+        "/user/app/" + id,
+        "/mnt/ext0/user/app/" + id
+    };
+    for (const auto& path : dirs) {
+        struct stat st;
+        if (stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) return true;
+    }
+    return false;
+}
+
 // First folder that holds a readable param.sfo for this title. Titles on
 // extended storage keep their metadata under appmeta/external.
 static std::string findMetaDir(const AppEntry& a) {
@@ -617,9 +632,22 @@ static std::string findMetaDir(const AppEntry& a) {
 }
 
 static void pickArt(AppEntry& a) {
-    std::string dirs[6] = { a.metaDir, "/user/app/" + a.id + "/sce_sys", "/mnt/ext0/user/app/" + a.id + "/sce_sys", "/mnt/ext0/user/appmeta/" + a.id,
-                            "/user/appmeta/" + a.id, "/user/appmeta/external/" + a.id };
+    // Prefer title metadata, then the installed payload's sce_sys directory.
+    // appmeta paths are included for firmware layouts that keep artwork there.
+    std::string dirs[] = {
+        a.metaDir,
+        "/user/app/" + a.id + "/sce_sys",
+        "/mnt/ext0/user/app/" + a.id + "/sce_sys",
+        "/system_ex/app/" + a.id + "/sce_sys",
+        "/user/appmeta/" + a.id,
+        "/user/appmeta/external/" + a.id,
+        "/system_data/priv/appmeta/" + a.id,
+        "/system_data/priv/appmeta/external/" + a.id,
+        "/mnt/ext0/user/appmeta/" + a.id,
+        "/mnt/ext0/user/appmeta/external/" + a.id
+    };
     for (const auto& d : dirs) {
+        if (d.empty()) continue;
         if (a.iconPath.empty() && fileExists(d + "/icon0.png")) a.iconPath = d + "/icon0.png";
         if (a.bgPath.empty()) {
             if (fileExists(d + "/pic1.png")) a.bgPath = d + "/pic1.png";
@@ -754,6 +782,13 @@ void scanLibrary(Library& lib, ProgressFn fn) {
     int sfoRead = 0, noSfo = 0, badSfo = 0, gameCount = 0, appCount = 0;
     for (int i = 0; i < total; i++) {
         AppEntry& a = all[i];
+        // app.db also contains non-installed library entries (including PS
+        // Plus entitlements). Do not show them as installed content.
+        if (!isInstalledTitle(a.id)) {
+            lib.hidden++;
+            if (i < 400) dlog("  %s: skipped; no installed payload directory", a.id.c_str());
+            continue;
+        }
         a.metaDir = findMetaDir(a);
         std::string sfoPath = a.metaDir + "/param.sfo";
         std::vector<uint8_t> sfo;
