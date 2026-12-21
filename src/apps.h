@@ -36,3 +36,4 @@ typedef void (*ProgressFn)(int done, int total);
 void scanLibrary(Library& lib, ProgressFn fn);
 bool loadLibraryCache(Library& lib, ProgressFn fn);   // fast start from /data/AS5/library.cache
 bool saveLibraryCache(const Library& lib);
+std::string testAppDatabase();
