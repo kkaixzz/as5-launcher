@@ -399,6 +399,106 @@ static int readAppDb(std::vector<AppEntry>& out, std::map<std::string, unsigned 
 }
 #endif
 
+
+/*
+ * Read-only app.db compatibility test. It only checks paths already readable
+ * by AS5; it does not request elevated access or modify any database.
+ * XMB's per-install copy is preferred, followed by AS5's optional import copy,
+ * then the normal system path if the process can already read it.
+ */
+std::string testAppDatabase() {
+#ifdef NGL_USE_SQLITE
+    const char* candidates[] = {
+        "/data/xmb/app.db",
+        "/data/AS5/import/app.db",
+        "/system_data/priv/mms/app.db"
+    };
+    std::string failures;
+    for (const char* path : candidates) {
+        FILE* f = fopen(path, "rb");
+        if (!f) {
+            if (!failures.empty()) failures += "; ";
+            failures += path;
+            failures += " unavailable";
+            continue;
+        }
+        char header[16] = {};
+        size_t got = fread(header, 1, sizeof(header), f);
+        fclose(f);
+        if (got != sizeof(header) || memcmp(header, "SQLite format 3", 15) != 0) {
+            if (!failures.empty()) failures += "; ";
+            failures += path;
+            failures += " is not SQLite";
+            continue;
+        }
+
+        sqlite3* db = nullptr;
+        int rc = sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nullptr);
+        if (rc != SQLITE_OK || !db) {
+            std::string why = db ? sqlite3_errmsg(db) : sqlite3_errstr(rc);
+            if (db) sqlite3_close(db);
+            if (!failures.empty()) failures += "; ";
+            failures += path;
+            failures += " open failed: ";
+            failures += why;
+            continue;
+        }
+
+        sqlite3_stmt* list = nullptr;
+        rc = sqlite3_prepare_v2(db,
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND (name='tbl_appbrowse' OR name LIKE 'tbl_appbrowse_%') ORDER BY name",
+            -1, &list, nullptr);
+        if (rc != SQLITE_OK) {
+            std::string why = sqlite3_errmsg(db);
+            sqlite3_finalize(list);
+            sqlite3_close(db);
+            if (!failures.empty()) failures += "; ";
+            failures += path;
+            failures += " schema read failed: ";
+            failures += why;
+            continue;
+        }
+
+        int tableCount = 0, validRows = 0;
+        while (sqlite3_step(list) == SQLITE_ROW) {
+            const unsigned char* raw = sqlite3_column_text(list, 0);
+            std::string table = raw ? (const char*)raw : "";
+            if (!safeIdentifier(table)) continue;
+            std::vector<std::string> cols = tableColumns(db, table);
+            int idCol = findColumn(cols, "titleId");
+            if (idCol < 0) continue;
+            std::string query = "SELECT \"" + cols[(size_t)idCol] + "\" FROM \"" + table + "\"";
+            sqlite3_stmt* rows = nullptr;
+            if (sqlite3_prepare_v2(db, query.c_str(), -1, &rows, nullptr) != SQLITE_OK) {
+                sqlite3_finalize(rows);
+                continue;
+            }
+            tableCount++;
+            while (sqlite3_step(rows) == SQLITE_ROW) {
+                std::string id = dbText(rows, 0, true);
+                if (validTitleId(id.c_str())) validRows++;
+            }
+            sqlite3_finalize(rows);
+        }
+        sqlite3_finalize(list);
+        sqlite3_close(db);
+
+        if (tableCount > 0)
+            return std::string("app.db OK: ") + path + " — " +
+                std::to_string(tableCount) + " app table(s), " +
+                std::to_string(validRows) + " valid title records. Read-only test passed.";
+        if (!failures.empty()) failures += "; ";
+        failures += path;
+        failures += " has no compatible app table";
+    }
+    return std::string("No readable compatible app.db found. ") + failures +
+        ". XMB users can place a copy at /data/AS5/import/app.db.";
+#else
+    return "SQLite support is disabled in this build.";
+#endif
+}
+
 static bool nameLess(const AppEntry& a, const AppEntry& b) {
     const std::string& x = a.name.empty() ? a.id : a.name;
     const std::string& y = b.name.empty() ? b.id : b.name;
