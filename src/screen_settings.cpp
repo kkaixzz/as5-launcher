@@ -216,6 +216,10 @@ static std::vector<ui::Row> buildRows() {
         rows.push_back(infoRow("Installed titles", ui::bytes(A.lib.totalBytes),
                                std::to_string(A.games.size()) + " games and " + std::to_string(A.media.size()) +
                                " apps. Sizes are the real package files in /user/app. Free disk space is shown in the console's own storage settings."));
+        rows.push_back(infoRow("JSON library import", "/data/AS5/library/games.json",
+                               "Optional fallback when AS5 cannot see the system title database. Copy a generated games.json here, then rebuild the list."));
+        rows.push_back(actionRow("Import / refresh JSON library", [] { rescanLibrary(); showToast("Importing games.json and scanning titles..."); },
+                                 A.scanning ? std::string("Working...") : std::string(), "Reads the JSON file if present. It does not change the source file or console database."));
         rows.push_back(actionRow("Rebuild game list", [] { rescanLibrary(); showToast("Reading your games..."); },
                                  A.scanning ? std::string("Working...") : std::string(), "Source: " + A.lib.source +
                                  (A.lib.hidden ? ", " + std::to_string(A.lib.hidden) + " patches and add-ons hidden" : std::string())));
