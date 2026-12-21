@@ -326,16 +326,11 @@ static sqlite3* openAppDb(std::vector<std::string>& tables) {
 // Reads every tbl_appbrowse table (one per user on most firmwares) and merges
 // the rows by title ID. Returns the number of distinct titles added.
 static int readAppDb(std::vector<AppEntry>& out, std::map<std::string, unsigned long long>& dbSize) {
-    // Prefer a fresh read-only copy from the explicitly configured local GoldHEN
-    // FTP service. If it is unavailable, retain the original in-process path.
-    std::string ftpNote;
-    if (ftpbridge::downloadAppDb(ftpNote)) {
-        APP_DB = "/data/AS5/ftp/app.db";
-        summary("GoldHEN FTP bridge", ftpNote);
-    } else {
-        APP_DB = "/system_data/priv/mms/app.db";
-        summary("GoldHEN FTP bridge", ftpNote);
-    }
+    // Do not perform network I/O during automatic startup scanning.
+    // The FTP bridge is tested/imported separately from Settings so an
+    // unavailable GoldHEN FTP service cannot stall or destabilize launch.
+    APP_DB = "/system_data/priv/mms/app.db";
+    summary("GoldHEN FTP bridge", "automatic FTP import is paused for startup stability; use Settings > Network to test the bridge.");
     probeAppDbFile();
     std::vector<std::string> tables;
     sqlite3* db = openAppDb(tables);
