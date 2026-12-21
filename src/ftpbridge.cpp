@@ -190,15 +190,17 @@ bool exportUserAppsJson(std::string& detail) {
     std::string line;
     int code = response(ctl, line);
     if (code != 220) { close(ctl); detail = "FTP server did not send a ready response."; return false; }
-    code = command(ctl, "USER anonymous", line);
-    if (code == 331) {
-        code = command(ctl, "PASS", line);
-        if (code != 230) {
-            code = command(ctl, "USER anonymous", line);
-            if (code == 331) code = command(ctl, "PASS anonymous@", line);
-        }
+    // Some GoldHEN FTP configurations allow commands immediately after
+    // greeting when the client leaves both credential fields empty. Probe
+    // the session with PWD first; only fall back to anonymous auth if needed.
+    code = command(ctl, "PWD", line);
+    bool loggedIn = (code == 257 || code == 250 || code == 200);
+    if (!loggedIn) {
+        code = command(ctl, "USER anonymous", line);
+        if (code == 331) code = command(ctl, "PASS", line);
+        loggedIn = (code == 230);
     }
-    if (code != 230) { close(ctl); detail = "GoldHEN FTP rejected anonymous login."; return false; }
+    if (!loggedIn) { close(ctl); detail = "GoldHEN FTP did not accept an empty-login session. Check the FTP server settings."; return false; }
     if (command(ctl, "TYPE A", line) != 200) { close(ctl); detail = "FTP server refused text listing mode."; return false; }
     code = command(ctl, "PASV", line);
     std::string dataIp; int dataPort = 0;
