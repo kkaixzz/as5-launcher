@@ -13,6 +13,7 @@
 #include "apps.h"
 #include "version.h"
 #include "ftpbridge.h"
+#include "game_import.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -526,10 +527,14 @@ void scanLibrary(Library& lib, ProgressFn fn) {
     lib.fromCache = false;
     lib.hidden = 0;
     int appError = 0, metaError = 0, systemError = 0, privMetaError = 0, extError = 0, extMetaError = 0, optionalError = 0;
+    std::string jsonNote;
+    int jsonCount = importGameJson(all, dbSize, jsonNote);
+    summary("JSON game-library import", jsonNote);
+    if (jsonCount > 0) lib.source = "games.json (" + std::to_string(jsonCount) + ")";
     int dbCount = 0;
 #ifdef NGL_USE_SQLITE
     dbCount = readAppDb(all, dbSize);
-    if (dbCount > 0) lib.source = "app.db (" + std::to_string(dbCount) + ")";
+    if (dbCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("app.db (") + std::to_string(dbCount) + ")";
 #endif
     int dirCount = scanTitleDirectory("/user/app", all, appError);
     int systemCount = scanTitleDirectory("/system_ex/app", all, systemError);
@@ -539,8 +544,8 @@ void scanLibrary(Library& lib, ProgressFn fn) {
     privMetaCount += scanTitleDirectory("/system_data/priv/appmeta/external", all, optionalError, true);
     int extCount = scanTitleDirectory("/mnt/ext0/user/app", all, extError, true);
     int extMetaCount = scanTitleDirectory("/mnt/ext0/user/appmeta", all, extMetaError, true);
-    dlog("source totals: app.db=%d user/app=%d system_ex/app=%d user/appmeta=%d priv/appmeta=%d ext0/app=%d ext0/appmeta=%d unique=%d",
-         dbCount, dirCount, systemCount, metaCount, privMetaCount, extCount, extMetaCount, (int)all.size());
+    dlog("source totals: games.json=%d app.db=%d user/app=%d system_ex/app=%d user/appmeta=%d priv/appmeta=%d ext0/app=%d ext0/appmeta=%d unique=%d",
+         jsonCount, dbCount, dirCount, systemCount, metaCount, privMetaCount, extCount, extMetaCount, (int)all.size());
     if (dirCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/user/app (") + std::to_string(dirCount) + ")";
     if (systemCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/system_ex/app (") + std::to_string(systemCount) + ")";
     if (metaCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/user/appmeta (") + std::to_string(metaCount) + ")";
