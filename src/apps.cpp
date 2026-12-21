@@ -600,14 +600,28 @@ static bool nameLess(const AppEntry& a, const AppEntry& b) {
 // A row in app.db can represent a purchased/library entitlement even when
 // its payload is not installed. Only user-app payload directories (internal or
 // extended storage) qualify for the installed Games/Media lists.
-static bool isInstalledTitle(const std::string& id) {
+static bool isInstalledTitle(const AppEntry& a) {
+    // Prefer the exact metadata path supplied by app.db. On some firmware
+    // layouts the package process cannot enumerate /user/app, while the
+    // metadata path recorded in the app database remains readable.
     const std::string dirs[] = {
-        "/user/app/" + id,
-        "/mnt/ext0/user/app/" + id
+        a.metaDir,
+        "/user/app/" + a.id,
+        "/mnt/ext0/user/app/" + a.id
     };
     for (const auto& path : dirs) {
+        if (path.empty()) continue;
         struct stat st;
-        if (stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) return true;
+        if (stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+            // A metadata directory is valid evidence only when it contains
+            // title metadata or artwork; a bare stale path is not sufficient.
+            if (path == a.metaDir) {
+                if (fileExists(path + "/param.sfo") || fileExists(path + "/icon0.png"))
+                    return true;
+            } else {
+                return true;
+            }
+        }
     }
     return false;
 }
@@ -799,7 +813,7 @@ void scanLibrary(Library& lib, ProgressFn fn) {
         AppEntry& a = all[i];
         // app.db also contains non-installed library entries (including PS
         // Plus entitlements). Do not show them as installed content.
-        if (!isInstalledTitle(a.id)) {
+        if (!isInstalledTitle(a)) {
             lib.hidden++;
             if (i < 400) dlog("  %s: skipped; no installed payload directory", a.id.c_str());
             continue;
