@@ -10,6 +10,7 @@
 #include "version.h"
 #include "games_ui.h"
 #include "rawg.h"
+#include "ftpbridge.h"
 #include <stdio.h>
 #include <string.h>
 #include <algorithm>
@@ -256,8 +257,26 @@ static std::vector<ui::Row> buildRows() {
         break;
     }
     case CAT_NETWORK:
-        rows.push_back(infoRow("AS5 network use", "Updates and optional RAWG", "AS5 connects to GitHub Releases for updates. RAWG is optional and only used when you choose to search or test it."));
-        rows.push_back(infoRow("Connection status", "Not available", "Reading the console's network state needs system-level access that this build does not use. Check it in the console's own network settings."));
+        rows.push_back(infoRow("AS5 network use", "Updates, RAWG and local FTP", "The FTP bridge reads the installed-title database from your PS4 over GoldHEN FTP. It does not upload or change console files."));
+        rows.push_back(infoRow("GoldHEN FTP host", ftpbridge::host() + ":2121",
+                               "Enter your PS4's local LAN IP address. 127.0.0.1 is only a default test and may not reach GoldHEN FTP from inside AS5."));
+        rows.push_back(actionRow("Set PS4 FTP host", [] {
+            oskOpen("PS4 local IP address", ftpbridge::host(), 100, [](bool ok, const std::string& value) {
+                if (!ok) return;
+                std::string err;
+                if (ftpbridge::saveHost(value, err)) {
+                    showToast("PS4 FTP host saved");
+                    audio::play(audio::SFX_SUCCESS);
+                } else {
+                    dialogOpen("FTP host", err, { "OK" }, nullptr);
+                    audio::play(audio::SFX_ERROR);
+                }
+            });
+        }, "", "Use the PS4's LAN IP from your network settings. GoldHEN FTP must be enabled on port 2121."));
+        rows.push_back(actionRow("Test FTP and rebuild game list", [] {
+            rescanLibrary();
+            showToast("Testing FTP and scanning installed titles...");
+        }, A.scanning ? "Working..." : "", "Downloads app.db read-only into /data/AS5/ftp, then scans the local copy."));
         rawgSettingsRows(rows);
         break;
     case CAT_NOTIFICATIONS:
