@@ -179,4 +179,104 @@ bool downloadAppDb(std::string& detail) {
     detail = "Read-only FTP import succeeded: " + std::to_string(total) + " bytes from " + h + ":2121.";
     return true;
 }
+
+// Read-only NLST of /user/app. The only local write is AS5's own JSON file.
+// This is deliberately separate from startup scanning; call it only when the
+// user selects the explicit Settings action.
+bool exportUserAppsJson(std::string& detail) {
+    const std::string h = host();
+    int ctl = connectHost(h.c_str(), FTP_PORT);
+    if (ctl < 0) { detail = "FTP connection failed at " + h + ":2121."; return false; }
+    std::string line;
+    int code = response(ctl, line);
+    if (code != 220) { close(ctl); detail = "FTP server did not send a ready response."; return false; }
+    code = command(ctl, "USER anonymous", line);
+    if (code == 331) {
+        code = command(ctl, "PASS", line);
+        if (code != 230) {
+            code = command(ctl, "USER anonymous", line);
+            if (code == 331) code = command(ctl, "PASS anonymous@", line);
+        }
+    }
+    if (code != 230) { close(ctl); detail = "GoldHEN FTP rejected anonymous login."; return false; }
+    if (command(ctl, "TYPE A", line) != 200) { close(ctl); detail = "FTP server refused text listing mode."; return false; }
+    code = command(ctl, "PASV", line);
+    std::string dataIp; int dataPort = 0;
+    if (code != 227 || !pasvEndpoint(line, dataIp, dataPort)) {
+        close(ctl); detail = "FTP passive listing connection was not available."; return false;
+    }
+    int data = connectHost(dataIp.c_str(), dataPort);
+    if (data < 0) { close(ctl); detail = "Could not open FTP passive listing connection."; return false; }
+    code = command(ctl, "NLST /user/app", line);
+    if (code != 125 && code != 150) {
+        close(data); close(ctl);
+        detail = "GoldHEN FTP could not list /user/app (server response " + std::to_string(code) + ").";
+        return false;
+    }
+    std::string listing;
+    char buf[4096];
+    bool ok = true;
+    for (;;) {
+        ssize_t n = recv(data, buf, sizeof(buf), 0);
+        if (n == 0) break;
+        if (n < 0) { ok = false; break; }
+        if (listing.size() + (size_t)n > 1024u * 1024u) { ok = false; break; }
+        listing.append(buf, (size_t)n);
+    }
+    close(data);
+    int doneCode = response(ctl, line);
+    close(ctl);
+    if (!ok || (doneCode != 226 && doneCode != 250)) {
+        detail = "FTP folder listing was incomplete (server reply " + std::to_string(doneCode) + ").";
+        return false;
+    }
+
+    std::vector<std::string> ids;
+    size_t at = 0;
+    while (at < listing.size()) {
+        size_t end = listing.find('\n', at);
+        if (end == std::string::npos) end = listing.size();
+        std::string entry = listing.substr(at, end - at);
+        at = end + 1;
+        while (!entry.empty() && (entry.back() == '\r' || entry.back() == ' ' || entry.back() == '\t')) entry.pop_back();
+        size_t slash = entry.find_last_of('/');
+        if (slash != std::string::npos) entry = entry.substr(slash + 1);
+        if (entry.size() != 9) continue;
+        bool valid = true;
+        for (int i = 0; i < 4; ++i) if (entry[i] < 'A' || entry[i] > 'Z') valid = false;
+        for (int i = 4; i < 9; ++i) if (entry[i] < '0' || entry[i] > '9') valid = false;
+        if (!valid) continue;
+        bool duplicate = false;
+        for (const auto& id : ids) if (id == entry) { duplicate = true; break; }
+        if (!duplicate) ids.push_back(entry);
+        if (ids.size() > 2000) { detail = "The folder listing contained too many title IDs; no JSON was written."; return false; }
+    }
+    if (ids.empty()) {
+        detail = "FTP listed /user/app, but no valid title-ID folders were found. The existing JSON was left untouched.";
+        return false;
+    }
+
+    mkdir("/data/AS5", 0777);
+    mkdir("/data/AS5/library", 0777);
+    const char* tmpPath = "/data/AS5/library/games.json.tmp";
+    const char* outPath = "/data/AS5/library/games.json";
+    FILE* out = fopen(tmpPath, "wb");
+    if (!out) { detail = "Could not create the JSON file in AS5 storage."; return false; }
+    bool wrote = fprintf(out, "{\"format\":\"as5-games-v1\",\"source\":\"GoldHEN FTP /user/app\",\"games\":[") > 0;
+    for (size_t i = 0; wrote && i < ids.size(); ++i) {
+        if (i) wrote = fprintf(out, ",") > 0;
+        if (wrote) wrote = fprintf(out, "{\"title_id\":\"%s\",\"title\":\"%s\",\"installed\":true}", ids[i].c_str(), ids[i].c_str()) > 0;
+    }
+    if (wrote) wrote = fprintf(out, "]}\n") > 0;
+    bool closed = fclose(out) == 0;
+    if (!wrote || !closed || rename(tmpPath, outPath) != 0) {
+        unlink(tmpPath);
+        detail = "Could not finish saving games.json; the previous JSON was kept.";
+        return false;
+    }
+    detail = "Created /data/AS5/library/games.json with " + std::to_string(ids.size()) +
+             " installed title ID(s). Names will be enriched when metadata is available.";
+    return true;
+}
+
 }
