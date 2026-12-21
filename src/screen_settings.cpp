@@ -8,9 +8,7 @@
 #include "platform.h"
 #include "updater.h"
 #include "version.h"
-#include "games_ui.h"
 #include "rawg.h"
-#include "ftpbridge.h"
 #include <stdio.h>
 #include <string.h>
 #include <algorithm>
@@ -33,7 +31,6 @@ static double s_backHeld = 0.0;
 static int s_choiceTrack = 0, s_safe = 0, s_signIn = 0;
 static bool s_bootAnim = true, s_bootSound = true;
 static std::string s_rawgMessage = "Not tested yet";
-static std::string s_ftpExportMessage = "Not started";
 
 void settingsEnter(int category) {
     s_cat = (category >= 0 && category < CAT_COUNT) ? category : 0;
@@ -135,18 +132,6 @@ static std::vector<ui::Row> buildRows() {
     s_safe = A.store.sys.safeArea;
     s_signIn = A.store.sys.signIn;
     std::vector<ui::Row> rows;
-    bool ftpOk = false;
-    std::string ftpDetail;
-    if (ftpbridge::takeExportResult(ftpOk, ftpDetail)) {
-        s_ftpExportMessage = ftpDetail;
-        if (ftpOk) {
-            showToast("games.json created; importing titles...");
-            rescanLibrary();
-        } else {
-            dialogOpen("FTP game export", ftpDetail, { "OK" }, nullptr);
-            audio::play(audio::SFX_ERROR);
-        }
-    }
     switch (s_cat) {
     case CAT_SYSTEM:
         rows.push_back(toggleRow("Boot animation", &s_bootAnim, sysChanged, "The warm light and AS5 logo when AS5 starts."));
@@ -226,27 +211,7 @@ static std::vector<ui::Row> buildRows() {
         rows.push_back(infoRow("Controller", "", input::controllerInfo() + ". Battery level is not exposed to homebrew."));
         break;
     case CAT_STORAGE: {
-        rows.push_back(infoRow("Installed titles", ui::bytes(A.lib.totalBytes),
-                               std::to_string(A.games.size()) + " games and " + std::to_string(A.media.size()) +
-                               " apps. Sizes are the real package files in /user/app. Free disk space is shown in the console's own storage settings."));
-        rows.push_back(infoRow("JSON library import", "/data/AS5/library/games.json",
-                               "Optional fallback when AS5 cannot see the system title database. Copy a generated games.json here, then rebuild the list."));
-        rows.push_back(actionRow("Import / refresh JSON library", [] { rescanLibrary(); showToast("Importing games.json and scanning titles..."); },
-                                 A.scanning ? std::string("Working...") : std::string(), "Reads the JSON file if present. It does not change the source file or console database."));
-        rows.push_back(actionRow("Rebuild game list", [] { rescanLibrary(); showToast("Reading your games..."); },
-                                 A.scanning ? std::string("Working...") : std::string(), "Source: " + A.lib.source +
-                                 (A.lib.hidden ? ", " + std::to_string(A.lib.hidden) + " patches and add-ons hidden" : std::string())));
-        // Detection report of the last scan: what each place AS5 reads returned
-        // (paths, error codes and counts only). The full report is /data/AS5/detect.log.
-        if (A.lib.report.empty()) {
-            rows.push_back(infoRow("Detection report", A.scanning || A.lib.fromCache ? std::string("Waiting for the scan") : std::string("Not available"),
-                                   "Written to /data/AS5/detect.log after every scan of your games."));
-        } else {
-            rows.push_back(infoRow("Detection report", "/data/AS5/detect.log",
-                                   "What the last scan found in each place AS5 looks for games. Rebuild game list to refresh it."));
-            for (const auto& r : A.lib.report) rows.push_back(infoRow(r.first, "", r.second));
-        }
-        rows.push_back(infoRow("AS5 data", ui::bytes(A.store.dataBytes()), "Accounts, settings and the game list cache in /data/AS5."));
+        rows.push_back(infoRow("AS5 data", ui::bytes(A.store.dataBytes()), "Accounts and settings stored in /data/AS5."));
         char au[64];
         snprintf(au, sizeof(au), "%d of %d files", audio::loadedCount(), audio::totalCount());
         rows.push_back(infoRow("AS5 sounds loaded", au, ui::bytes(audio::loadedBytes()) + " in memory" + (audio::outputOk() ? "" : ". Audio output could not be opened.")));
@@ -262,44 +227,10 @@ static std::vector<ui::Row> buildRows() {
             notify(msg, false);
         }, "", "Reads /data/AS5/import/profiles.cfg (for example a file you exported before)."));
         rows.push_back(actionRow("Reload backgrounds and avatars", [] { ui::reloadCustomAvatars(); resetBackgrounds(); showToast("Reloaded"); }));
-        int shown = 0;
-        std::vector<AppEntry*> bySize = A.all;
-        std::sort(bySize.begin(), bySize.end(), [](const AppEntry* a, const AppEntry* b) { return a->sizeBytes > b->sizeBytes; });
-        for (auto* e : bySize) {
-            if (shown >= 40) break;
-            std::string id = e->id;
-            rows.push_back(actionRow(e->name, [id] { titleInfo(findTitle(id)); }, e->sizeBytes ? ui::bytes(e->sizeBytes) : std::string("size unknown")));
-            shown++;
-        }
         break;
     }
     case CAT_NETWORK:
-        rows.push_back(infoRow("AS5 network use", "Updates, RAWG and local FTP", "The FTP bridge reads the installed-title database from your PS4 over GoldHEN FTP. It does not upload or change console files."));
-        rows.push_back(infoRow("GoldHEN FTP host", ftpbridge::host() + ":2121",
-                               "Enter your PS4's local LAN IP address. 127.0.0.1 is only a default test and may not reach GoldHEN FTP from inside AS5."));
-        rows.push_back(actionRow("Set PS4 FTP host", [] {
-            oskOpen("PS4 local IP address", ftpbridge::host(), 100, [](bool ok, const std::string& value) {
-                if (!ok) return;
-                std::string err;
-                if (ftpbridge::saveHost(value, err)) {
-                    showToast("PS4 FTP host saved");
-                    audio::play(audio::SFX_SUCCESS);
-                } else {
-                    dialogOpen("FTP host", err, { "OK" }, nullptr);
-                    audio::play(audio::SFX_ERROR);
-                }
-            });
-        }, "", "Use the PS4's LAN IP from your network settings. GoldHEN FTP must be enabled on port 2121."));
-        rows.push_back(actionRow("Generate JSON + rebuild game list", [] {
-            std::string err;
-            if (ftpbridge::startExportUserAppsJson(err)) {
-                s_ftpExportMessage = "Connecting to GoldHEN FTP...";
-                showToast("Scanning installed game folders...");
-            } else {
-                dialogOpen("FTP game export", err, { "OK" }, nullptr);
-                audio::play(audio::SFX_ERROR);
-            }
-        }, ftpbridge::exportBusy() ? "Working..." : "", "Runs the read-only FTP scan in the background. " + s_ftpExportMessage));
+        rows.push_back(infoRow("AS5 network use", "Updates and RAWG", "Network features are optional."));
         rawgSettingsRows(rows);
         break;
     case CAT_NOTIFICATIONS:
@@ -358,7 +289,6 @@ static std::vector<ui::Row> buildRows() {
         rows.push_back(infoRow("Title ID", "NGLN00001"));
         rows.push_back(infoRow("Data format", fmt, A.store.writable ? "" : A.store.lastError));
         rows.push_back(infoRow("Console user", A.sysUser.empty() ? std::string("Unknown") : A.sysUser));
-        rows.push_back(infoRow("Game list", A.lib.source));
         rows.push_back(infoRow("Credits", "made by abr@ham", "Sounds and music: original, made for AS5 (tools/gen_audio.py). Font: Poppins (SIL Open Font License). Image loading: stb (public domain)."));
         rows.push_back(infoRow("Native and system parts", "", platform::nativeNote()));
         rows.push_back(infoRow("Trademarks", "", "AS5 is an independent fan project. It is not affiliated with or endorsed by any console maker."));
