@@ -408,27 +408,38 @@ static int readAppDb(std::vector<AppEntry>& out, std::map<std::string, unsigned 
  */
 std::string testAppDatabase() {
 #ifdef NGL_USE_SQLITE
+    // Test AS5's own import first. Other applications' /data folders are
+    // sandboxed and are not expected to be readable by this PKG.
     const char* candidates[] = {
-        "/data/xmb/app.db",
         "/data/AS5/import/app.db",
+        "/data/xmb/app.db",
         "/system_data/priv/mms/app.db"
     };
     std::string failures;
     for (const char* path : candidates) {
         FILE* f = fopen(path, "rb");
         if (!f) {
-            if (!failures.empty()) failures += "; ";
+            if (!failures.empty()) failures += " | ";
             failures += path;
-            failures += " unavailable";
+            failures += ": file not accessible";
             continue;
         }
+        if (fseek(f, 0, SEEK_END) != 0) {
+            fclose(f);
+            if (!failures.empty()) failures += " | ";
+            failures += path;
+            failures += ": cannot read file size";
+            continue;
+        }
+        long bytes = ftell(f);
+        rewind(f);
         char header[16] = {};
         size_t got = fread(header, 1, sizeof(header), f);
         fclose(f);
         if (got != sizeof(header) || memcmp(header, "SQLite format 3", 15) != 0) {
-            if (!failures.empty()) failures += "; ";
+            if (!failures.empty()) failures += " | ";
             failures += path;
-            failures += " is not SQLite";
+            failures += ": invalid SQLite header";
             continue;
         }
 
@@ -437,10 +448,11 @@ std::string testAppDatabase() {
         if (rc != SQLITE_OK || !db) {
             std::string why = db ? sqlite3_errmsg(db) : sqlite3_errstr(rc);
             if (db) sqlite3_close(db);
-            if (!failures.empty()) failures += "; ";
+            if (!failures.empty()) failures += " | ";
             failures += path;
-            failures += " open failed: ";
+            failures += ": SQLite open failed (";
             failures += why;
+            failures += ")";
             continue;
         }
 
@@ -453,10 +465,11 @@ std::string testAppDatabase() {
             std::string why = sqlite3_errmsg(db);
             sqlite3_finalize(list);
             sqlite3_close(db);
-            if (!failures.empty()) failures += "; ";
+            if (!failures.empty()) failures += " | ";
             failures += path;
-            failures += " schema read failed: ";
+            failures += ": schema read failed (";
             failures += why;
+            failures += ")";
             continue;
         }
 
@@ -468,7 +481,7 @@ std::string testAppDatabase() {
             std::vector<std::string> cols = tableColumns(db, table);
             int idCol = findColumn(cols, "titleId");
             if (idCol < 0) continue;
-            std::string query = "SELECT \"" + cols[(size_t)idCol] + "\" FROM \"" + table + "\"";
+            std::string query = "SELECT \\"" + cols[(size_t)idCol] + "\\" FROM \\"" + table + "\\"";
             sqlite3_stmt* rows = nullptr;
             if (sqlite3_prepare_v2(db, query.c_str(), -1, &rows, nullptr) != SQLITE_OK) {
                 sqlite3_finalize(rows);
@@ -484,16 +497,16 @@ std::string testAppDatabase() {
         sqlite3_finalize(list);
         sqlite3_close(db);
 
-        if (tableCount > 0)
-            return std::string("app.db OK: ") + path + " — " +
-                std::to_string(tableCount) + " app table(s), " +
-                std::to_string(validRows) + " valid title records. Read-only test passed.";
-        if (!failures.empty()) failures += "; ";
+        if (tableCount > 0) {
+            return std::string("IMPORT OK: ") + std::to_string(bytes) +
+                " bytes; " + std::to_string(tableCount) + " app table(s), " +
+                std::to_string(validRows) + " title records.";
+        }
+        if (!failures.empty()) failures += " | ";
         failures += path;
-        failures += " has no compatible app table";
+        failures += ": no compatible app table";
     }
-    return std::string("No readable compatible app.db found. ") + failures +
-        ". XMB users can place a copy at /data/AS5/import/app.db.";
+    return std::string("app.db test failed: ") + failures;
 #else
     return "SQLite support is disabled in this build.";
 #endif
