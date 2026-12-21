@@ -316,7 +316,8 @@ bool startExportUserAppsJson(std::string& error) {
         error = "AS5 could not initialize the FTP worker.";
         return false;
     }
-    scePthreadAttrSetstacksize(&attr, 256 * 1024);
+    // FTP resolver/socket code plus C++ strings/vectors need a larger PS4 worker stack.
+    scePthreadAttrSetstacksize(&attr, 512 * 1024);
     OrbisPthread thread;
     r = scePthreadCreate(&thread, &attr, exportWorker, nullptr, "AS5FtpExport");
     scePthreadAttrDestroy(&attr);
