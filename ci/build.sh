@@ -121,17 +121,15 @@ run_make() {
   if [ "$rc" != "0" ]; then python3 ci/annotate_log.py "$log" "make $*" || true; fi
   return "$rc"
 }
-if [ "$SQLITE_OK" = "1" ] && run_make /tmp/make-sqlite.log USE_SQLITE=1; then
-  echo "Built WITH app.db (SQLite) support"
-else
-  echo "::warning::Build with SQLite failed or SQLite unavailable - rebuilding without app.db support (folder scan only)"
-  make clean-build
-  if ! run_make /tmp/make-nosqlite.log USE_SQLITE=0; then
-    echo "Retrying with -k to list every failing file"
-    run_make /tmp/make-all-errors.log -k USE_SQLITE=0 || true
-    exit 2
-  fi
+if [ "$SQLITE_OK" != "1" ]; then
+  echo "::error::SQLite amalgamation unavailable; refusing to publish a PKG without app.db support."
+  exit 2
 fi
+if ! run_make /tmp/make-sqlite.log USE_SQLITE=1; then
+  echo "::error::SQLite-enabled AS5 build failed; refusing to fall back to a package without app.db support."
+  exit 2
+fi
+echo "Built WITH app.db (SQLite) support"
 echo "::endgroup::"
 
 mkdir -p out
