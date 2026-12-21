@@ -772,6 +772,21 @@ void scanLibrary(Library& lib, ProgressFn fn) {
                  appError, systemError, metaError, privMetaError, extError ? extError : extMetaError);
         lib.source = diagnostic;
     }
+    // A readable app.db is not proof that AS5 can see installed payloads.
+    // In a sandboxed PKG, all title directories may be outside the process view.
+    // Mark this separately so the caller preserves the last-known-good cache
+    // instead of replacing it with an empty list derived from inaccessible paths.
+    const bool installPathsUnavailable =
+        dbCount > 0 && jsonCount == 0 &&
+        dirCount == 0 && systemCount == 0 && metaCount == 0 &&
+        privMetaCount == 0 && extCount == 0 && extMetaCount == 0;
+    if (installPathsUnavailable) {
+        lib.source = "app.db only; installation paths unavailable (" +
+                     std::to_string(dbCount) + " records)";
+        summary("Installed-title check",
+                "app.db was readable, but no installed app or metadata directories were visible; scan is non-authoritative");
+    }
+
     size_t withOwn = all.size();
     all.erase(std::remove_if(all.begin(), all.end(), [](const AppEntry& a) { return a.id == OWN_TITLE_ID; }), all.end());
     if (all.size() != withOwn) dlog("%s (AS5 itself) skipped", OWN_TITLE_ID);
