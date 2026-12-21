@@ -228,6 +228,7 @@ static std::vector<ui::Row> buildRows() {
             notify(msg, false);
         }, "", "Reads /data/AS5/import/profiles.cfg (for example a file you exported before)."));
         rows.push_back(actionRow("Reload backgrounds and avatars", [] { ui::reloadCustomAvatars(); resetBackgrounds(); showToast("Reloaded"); }));
+        rows.push_back(actionRow("Test app.db compatibility", [] { notify(testAppDatabase(), false); }, "", "Read-only check of accessible app.db locations. Does not scan or import games."));
         break;
     }
     case CAT_NETWORK:
