@@ -9,6 +9,7 @@
 #include "updater.h"
 #include "version.h"
 #include "rawg.h"
+#include "games_ui.h" // shared RAWG settings and masked-keyboard declarations only
 #include <stdio.h>
 #include <string.h>
 #include <algorithm>
