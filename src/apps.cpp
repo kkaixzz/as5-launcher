@@ -481,7 +481,7 @@ std::string testAppDatabase() {
             std::vector<std::string> cols = tableColumns(db, table);
             int idCol = findColumn(cols, "titleId");
             if (idCol < 0) continue;
-            std::string query = "SELECT \\"" + cols[(size_t)idCol] + "\\" FROM \\"" + table + "\\"";
+            std::string query = "SELECT \"" + cols[(size_t)idCol] + "\" FROM \"" + table + "\"";
             sqlite3_stmt* rows = nullptr;
             if (sqlite3_prepare_v2(db, query.c_str(), -1, &rows, nullptr) != SQLITE_OK) {
                 sqlite3_finalize(rows);
