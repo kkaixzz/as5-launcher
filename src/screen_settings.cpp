@@ -33,6 +33,7 @@ static double s_backHeld = 0.0;
 static int s_choiceTrack = 0, s_safe = 0, s_signIn = 0;
 static bool s_bootAnim = true, s_bootSound = true;
 static std::string s_rawgMessage = "Not tested yet";
+static std::string s_ftpExportMessage = "Not started";
 
 void settingsEnter(int category) {
     s_cat = (category >= 0 && category < CAT_COUNT) ? category : 0;
@@ -134,6 +135,18 @@ static std::vector<ui::Row> buildRows() {
     s_safe = A.store.sys.safeArea;
     s_signIn = A.store.sys.signIn;
     std::vector<ui::Row> rows;
+    bool ftpOk = false;
+    std::string ftpDetail;
+    if (ftpbridge::takeExportResult(ftpOk, ftpDetail)) {
+        s_ftpExportMessage = ftpDetail;
+        if (ftpOk) {
+            showToast("games.json created; importing titles...");
+            rescanLibrary();
+        } else {
+            dialogOpen("FTP game export", ftpDetail, { "OK" }, nullptr);
+            audio::play(audio::SFX_ERROR);
+        }
+    }
     switch (s_cat) {
     case CAT_SYSTEM:
         rows.push_back(toggleRow("Boot animation", &s_bootAnim, sysChanged, "The warm light and AS5 logo when AS5 starts."));
@@ -278,15 +291,15 @@ static std::vector<ui::Row> buildRows() {
             });
         }, "", "Use the PS4's LAN IP from your network settings. GoldHEN FTP must be enabled on port 2121."));
         rows.push_back(actionRow("Generate JSON + rebuild game list", [] {
-            std::string detail;
-            if (ftpbridge::exportUserAppsJson(detail)) {
-                showToast("games.json created; importing titles...");
-                rescanLibrary();
+            std::string err;
+            if (ftpbridge::startExportUserAppsJson(err)) {
+                s_ftpExportMessage = "Connecting to GoldHEN FTP...";
+                showToast("Scanning installed game folders...");
             } else {
-                dialogOpen("FTP game export", detail, { "OK" }, nullptr);
+                dialogOpen("FTP game export", err, { "OK" }, nullptr);
                 audio::play(audio::SFX_ERROR);
             }
-        }, A.scanning ? "Working..." : "", "Lists title-ID folders in /user/app over read-only GoldHEN FTP, creates /data/AS5/library/games.json, then imports it. No console files are changed."));
+        }, ftpbridge::exportBusy() ? "Working..." : "", "Runs the read-only FTP scan in the background. " + s_ftpExportMessage));
         rawgSettingsRows(rows);
         break;
     case CAT_NOTIFICATIONS:
