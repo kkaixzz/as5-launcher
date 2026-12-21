@@ -10,6 +10,7 @@
 #include "version.h"
 #include "rawg.h"
 #include "games_ui.h" // shared RAWG settings and masked-keyboard declarations only
+#include "ftpbridge.h"
 #include <stdio.h>
 #include <string.h>
 #include <algorithm>
@@ -32,6 +33,8 @@ static double s_backHeld = 0.0;
 static int s_choiceTrack = 0, s_safe = 0, s_signIn = 0;
 static bool s_bootAnim = true, s_bootSound = true;
 static std::string s_rawgMessage = "Not tested yet";
+static bool s_ftpExportActive = false;
+static std::string s_ftpExportMessage = "Not run yet";
 
 void settingsEnter(int category) {
     s_cat = (category >= 0 && category < CAT_COUNT) ? category : 0;
@@ -228,6 +231,33 @@ static std::vector<ui::Row> buildRows() {
             notify(msg, false);
         }, "", "Reads /data/AS5/import/profiles.cfg (for example a file you exported before)."));
         rows.push_back(actionRow("Reload backgrounds and avatars", [] { ui::reloadCustomAvatars(); resetBackgrounds(); showToast("Reloaded"); }));
+        rows.push_back(infoRow("PS4 FTP host", ftpbridge::host(), "Local GoldHEN FTP address. AS5 connects on port 2121."));
+        rows.push_back(actionRow("Set PS4 FTP host", [] {
+            oskOpen("PS4 FTP host", ftpbridge::host(), 100, [](bool ok, const std::string& value) {
+                if (!ok) return;
+                std::string error;
+                if (ftpbridge::saveHost(value, error)) {
+                    audio::play(audio::SFX_SUCCESS);
+                    showToast("PS4 FTP host saved");
+                } else {
+                    audio::play(audio::SFX_ERROR);
+                    notify(error, false);
+                }
+            });
+        }, "", "Enter the PS4's local IP address. Keep FTP on your local network."));
+        rows.push_back(actionRow("Scan installed games via FTP", [] {
+            if (s_ftpExportActive) { showToast("Installed-game scan is already running"); return; }
+            std::string error;
+            if (!ftpbridge::startExportUserAppsJson(error)) {
+                audio::play(audio::SFX_ERROR);
+                notify(error, false);
+                return;
+            }
+            s_ftpExportActive = true;
+            s_ftpExportMessage = "Connecting to GoldHEN FTP and listing /user/app...";
+            showToast("Scanning installed title folders...");
+        }, "", "Read-only listing of /user/app. Saves only an ID list inside AS5, then refreshes the library."));
+        rows.push_back(infoRow("Installed-game scan", s_ftpExportMessage));
         rows.push_back(actionRow("Test app.db compatibility", [] { notify(testAppDatabase(), false); }, "", "Read-only check of accessible app.db locations. Does not scan or import games."));
         break;
     }
@@ -336,6 +366,22 @@ static void buttonTest(bool in) {
 }
 
 void settingsFrame(bool in) {
+    if (s_ftpExportActive) {
+        bool ok = false;
+        std::string detail;
+        if (ftpbridge::takeExportResult(ok, detail)) {
+            s_ftpExportActive = false;
+            s_ftpExportMessage = detail;
+            if (ok) {
+                audio::play(audio::SFX_SUCCESS);
+                showToast("Installed titles imported; refreshing library");
+                rescanLibrary();
+            } else {
+                audio::play(audio::SFX_ERROR);
+                notify(detail, false);
+            }
+        }
+    }
     std::vector<ui::Row> rows = buildRows();
     bool inRows = s_focus.group() == 2;
     if (in && !s_buttonTest) {
