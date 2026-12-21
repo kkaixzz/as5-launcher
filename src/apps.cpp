@@ -443,25 +443,57 @@ std::string testAppDatabase() {
             continue;
         }
 
+        // Read the imported snapshot through stdio, then deserialize it into
+        // an in-memory SQLite connection. This avoids PS4 VFS/path permission
+        // differences and never asks SQLite to create sidecar files.
+        if (bytes <= 0 || bytes > 128L * 1024L * 1024L) {
+            if (!failures.empty()) failures += " | ";
+            failures += path;
+            failures += ": unsupported database size";
+            continue;
+        }
+        f = fopen(path, "rb");
+        if (!f) {
+            if (!failures.empty()) failures += " | ";
+            failures += path;
+            failures += ": could not reopen for reading";
+            continue;
+        }
+        unsigned char* image = (unsigned char*)sqlite3_malloc64((sqlite3_uint64)bytes);
+        if (!image) {
+            fclose(f);
+            if (!failures.empty()) failures += " | ";
+            failures += path;
+            failures += ": not enough memory to load database";
+            continue;
+        }
+        size_t loaded = fread(image, 1, (size_t)bytes, f);
+        fclose(f);
+        if (loaded != (size_t)bytes) {
+            sqlite3_free(image);
+            if (!failures.empty()) failures += " | ";
+            failures += path;
+            failures += ": short read while loading database";
+            continue;
+        }
+
         sqlite3* db = nullptr;
-        // Open an imported snapshot as immutable first. This avoids journal,
-        // lock and sidecar-file requirements for a read-only copied database.
-        std::string uri = std::string("file:") + path + "?immutable=1";
-        int rc = sqlite3_open_v2(uri.c_str(), &db,
-                                 SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nullptr);
-        std::string firstError = (rc == SQLITE_OK || !db) ? std::string() : sqlite3_errmsg(db);
-        if (rc != SQLITE_OK) {
-            if (db) { sqlite3_close(db); db = nullptr; }
-            rc = sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nullptr);
+        int rc = sqlite3_open(":memory:", &db);
+        if (rc == SQLITE_OK && db) {
+            rc = sqlite3_deserialize(db, "main", image, (sqlite3_int64)bytes,
+                                     (sqlite3_int64)bytes,
+                                     SQLITE_DESERIALIZE_READONLY | SQLITE_DESERIALIZE_FREEONCLOSE);
+            if (rc != SQLITE_OK) sqlite3_free(image);
+        } else {
+            sqlite3_free(image);
         }
         if (rc != SQLITE_OK || !db) {
             std::string why = db ? sqlite3_errmsg(db) : sqlite3_errstr(rc);
             if (db) sqlite3_close(db);
             if (!failures.empty()) failures += " | ";
             failures += path;
-            failures += ": SQLite open failed (";
+            failures += ": in-memory SQLite load failed (";
             failures += why;
-            if (!firstError.empty()) failures += "; immutable attempt: " + firstError;
             failures += ")";
             continue;
         }
