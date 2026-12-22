@@ -1,5 +1,6 @@
 # AS5 build workflow.
-# Builds on every push and on demand, uploads the PS4 PKG as an artifact,
+# Builds on every push and on demand, uploads the PS4 PKG as an artifact.
+# Development branch build includes FTP worker diagnostics.
 # publishes development builds from as5-rebuild and stable releases from main.
 name: Build AS5
 
