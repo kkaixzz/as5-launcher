@@ -585,6 +585,11 @@ int run() {
     input::init(A.userId);
 
     A.store.load();
+    std::string libraryDbInitError;
+    if (!librarydb::initialize(libraryDbInitError))
+        printf("[AS5] library database initialization failed: %s\\n", libraryDbInitError.c_str());
+    else
+        printf("[AS5] library database ready: %s\\n", librarydb::databasePath());
     ui::buildAssets();
     buildShade();
     s_bgA.assign((size_t)W * H, 0xFF000000u);
