@@ -2,6 +2,7 @@
 // made by abr@ham
 #include "app.h"
 #include "user_library.h"
+#include "library_db.h"
 #include "ui.h"
 #include "audio.h"
 #include "input.h"
@@ -199,6 +200,12 @@ static void scanThread(bool useCache) {
         A.scanning = false;
         return;
     }
+    std::string dbError;
+    if (!librarydb::saveScanSnapshot(*lib, dbError))
+        printf("[AS5] library database save failed: %s\\n", dbError.c_str());
+    else
+        printf("[AS5] library database snapshot saved (%d games, %d apps).\\n",
+               (int)lib->games.size(), (int)lib->media.size());
     saveLibraryCache(*lib);
     printf("[AS5] library: %d games, %d apps, %d hidden, source=%s\n", (int)lib->games.size(),
            (int)lib->media.size(), lib->hidden, lib->source.c_str());
