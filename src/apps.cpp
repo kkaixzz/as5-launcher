@@ -274,6 +274,7 @@ static sqlite3* openAppDb(std::vector<std::string>& tables) {
     // even though stdio can read the exact same file.
     const char* candidates[] = {
         "/data/AS5/import/app.db",
+        "/data/AS5/ftp/app.db",
         "/system_data/priv/mms/app.db"
     };
     const char* tableSql =
@@ -363,7 +364,7 @@ static int readAppDb(std::vector<AppEntry>& out, std::map<std::string, unsigned 
     // The FTP bridge is tested/imported separately from Settings so an
     // unavailable GoldHEN FTP service cannot stall or destabilize launch.
     APP_DB = "/data/AS5/import/app.db";
-    summary("app.db import", "checking /data/AS5/import/app.db first; falling back to the system database when unavailable.");
+    summary("app.db import", "checking the user import, the read-only FTP snapshot, then the system database.");
     probeAppDbFile();
     std::vector<std::string> tables;
     sqlite3* db = openAppDb(tables);
