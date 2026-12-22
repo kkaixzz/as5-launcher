@@ -37,6 +37,7 @@ static std::string s_query;
 static int s_sort = 0;          // 0 A-Z, 1 recently played, 2 most played
 static float s_gridScroll = 0.0f;
 static unsigned s_gen = 0;
+static std::string s_gridId;   // focused title in the Library grid
 
 static const char* SORT_NAMES[3] = { "A to Z", "Recently played", "Most played" };
 
@@ -305,11 +306,11 @@ static void homeView(bool in) {
     float x = ui::mx() - s_scroll[s_tab];
     bool rowFocused = s_focus.group() == G_ROW;
     if (!A.libReady) {
-        for (int i = 0; i < 9; i++) ui::skeleton(ui::mx() + i * (TILE + GAP), y, TILE, TILE, 18, A.now + i * 0.2);
-        char b[96];
-        if (A.scanTotal > 0) snprintf(b, sizeof(b), "Reading your games  %d / %d", (int)A.scanDone, (int)A.scanTotal);
-        else snprintf(b, sizeof(b), "Reading your games...");
-        ui::text(A.reg, 30, ui::mx(), y + TILE + 40, b, ui::SUBTLE, a);
+        bool busy = false;
+        std::string msg = libraryNotice(busy);
+        if (busy) for (int i = 0; i < 9; i++) ui::skeleton(ui::mx() + i * (TILE + GAP), y, TILE, TILE, 18, A.now + i * 0.2);
+        float ly = y + TILE + 40;
+        for (const auto& l : ui::wrap(A.reg, 30, msg, W * 0.7f)) { ui::text(A.reg, 30, ui::mx(), ly, l, ui::SUBTLE, a); ly += 42; }
     } else {
         for (int i = 0; i <= n; i++) {
             bool isSel = (i == sel);
@@ -356,7 +357,7 @@ static void homeView(bool in) {
         if (mf) gfx::strokeCircle(A.cv, mxp + 40, by + 40, 46, 3, ui::accent(), a * 160 / 255);
     } else if (A.libReady) {
         ui::text(A.bold, 52, ui::mx(), hy, s_tab == TAB_GAMES ? "No games found" : "No media apps found", ui::WHITE, a);
-        ui::text(A.reg, 30, ui::mx(), hy + 80, "Install games on your console and they will appear here. AS5 reads /user/app and the system app list.", ui::SUBTLE, a);
+        ui::text(A.reg, 30, ui::mx(), hy + 80, "Games you install appear here the next time AS5 starts.", ui::SUBTLE, a);
         ui::text(A.reg, 26, ui::mx(), hy + 124, "Source: " + A.lib.source, ui::MUTED, a);
     }
     cardsRow(hero, a);
@@ -397,6 +398,7 @@ static void libraryView(bool in) {
     }
     int f = s_focus.id();
     AppEntry* hero = (f >= ID_GRID && f < ID_GRID + n) ? list[f - ID_GRID] : nullptr;
+    if (hero) s_gridId = hero->id;
     requestBackground(bgKeyFor(nullptr));
     drawBackground();
     ui::dim(120);
@@ -419,7 +421,11 @@ static void libraryView(bool in) {
         int r = (f - ID_GRID) / COLS;
         s_gridScroll = ui::approach(s_gridScroll, r > 0 ? (r - 1) * RH + RH * 0.5f : 0.0f, 12.0f, A.dt);
     }
-    if (n == 0) {
+    if (n == 0 && !A.libReady) {
+        bool busy = false;
+        float ly = gy + 40;
+        for (const auto& l : ui::wrap(A.reg, 30, libraryNotice(busy), W * 0.7f)) { ui::text(A.reg, 30, ui::mx(), ly, l, ui::SUBTLE, 255); ly += 42; }
+    } else if (n == 0) {
         ui::text(A.bold, 40, ui::mx(), gy + 40, s_query.empty() ? "No games found" : "Nothing matches your search", ui::WHITE, 255);
         ui::text(A.reg, 28, ui::mx(), gy + 110, s_query.empty() ? "Install games on your console and they will appear here." : "Try a shorter word, or press Back to clear the search.", ui::SUBTLE, 255);
     }
@@ -441,8 +447,34 @@ static void libraryView(bool in) {
     ui::hintsRight({ { input::confirmName(), "Play" }, { "Triangle", "Details" }, { input::backName(), "Back" } }, 255);
 }
 
+// The list changed: positions may have moved, so keep the same title focused.
+// If it is gone, focus goes to its neighbour, never to another title's Play button.
+static void keepFocus(bool firstList) {
+    int f = s_focus.id();
+    for (int t = 0; t < TAB_COUNT; t++) {
+        std::vector<AppEntry*> row = rowFor(t);
+        int n = (int)row.size(), at = -1;
+        if (t == s_tab)
+            for (int i = 0; i < n; i++) if (row[i]->id == s_heroId) { at = i; break; }
+        if (at >= 0) s_sel[t] = at;
+        else if (s_sel[t] >= n) s_sel[t] = n > 0 ? n - 1 : 0;
+        if (t != s_tab) continue;
+        s_focus.forget(G_ROW);
+        bool onTile = f >= ID_TILE && f < ID_LIBTILE;
+        bool onHero = f == ID_PLAY || f == ID_MORE || f == ID_CARD;
+        if (onTile || (onHero && at < 0) || (firstList && f == ID_TAB)) s_focus.set(n > 0 ? ID_TILE + s_sel[t] : ID_LIBTILE);
+    }
+    if (s_library && f >= ID_GRID) {
+        std::vector<AppEntry*> list = libraryList();
+        int n = (int)list.size(), at = f - ID_GRID < n ? f - ID_GRID : n - 1;
+        for (int i = 0; i < n; i++) if (list[i]->id == s_gridId) { at = i; break; }
+        s_focus.set(ID_GRID + (at > 0 ? at : 0));
+    }
+}
+
 void homeFrame(bool in) {
     if (s_gen != A.libGen) {   // the game list changed (cache -> fresh scan, or a rebuild)
+        keepFocus(s_gen == 0);
         s_gen = A.libGen;
         for (int t = 0; t < TAB_COUNT; t++) s_sizes[t].clear();
     }

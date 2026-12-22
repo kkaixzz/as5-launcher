@@ -71,6 +71,7 @@ void signOut(bool playSound);
 void launchTitle(AppEntry* e);
 AppEntry* findTitle(const std::string& id);
 void rescanLibrary();
+std::string libraryNotice(bool& busy);   // why there is no games list yet; busy = still trying
 std::string clockString();
 long long totalPlaytime(const Profile& p);
 

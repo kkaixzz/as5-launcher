@@ -1,35 +1,33 @@
-# AS5 game-library JSON import
+# AS5 installed games list
 
-AS5 can merge a user-provided, read-only title list from:
+A normal PS4 app can't look inside `/user/app`, so AS5 can't see by itself which games are installed. Torbinal (the in-game terminal by Po) can. AS5 and Torbinal share one file:
 
 `/data/AS5/library/games.json`
 
-The file format is:
 ```json
-{
-  "format": "as5-games-v1",
-  "games": [
-    {
-      "title": "Grand Theft Auto V",
-      "title_id": "CUSA00419",
-      "category": "gd",
-      "installed": true,
-      "size_bytes": 123456789
-    }
-  ]
-}
+{"format":"as5-games-v1","source":"Torbinal","games":[{"title_id":"CUSA00419","installed":true}]}
 ```
 
-## Create the file
+## How it works, without any manual step
 
-1. Use the console owner's normal local GoldHEN FTP connection to download a **copy** of `/system_data/priv/mms/app.db`. Do not upload, replace, or edit the original database.
-2. On a computer with Python 3, run:
-   `python3 tools/export_games.py app.db -o games.json`
-3. Review `games.json`. It is a title database export and may include non-game apps; AS5 sorts titles into its Games and Apps lists.
-4. Create `/data/AS5/library/` on the console if it does not exist.
-5. Upload only `games.json` to `/data/AS5/library/games.json` using the owner's private LAN FTP connection.
-6. In AS5, open Settings > Storage > Rebuild game list.
+1. AS5 carries the script `assets/autorun/NGLN00001.lua`. At every start it copies it to `/data/torbinal/autorun/NGLN00001.lua` when it is missing or older. A file there without AS5's marker line is never touched. Nothing is written when `/data/torbinal` does not exist.
+2. Torbinal V1.3.1 or newer runs that script each time AS5 starts. It needs the Lua pack, installed and on autoload.
+3. The script lists `/user/app` (and external storage) and writes games.json. If it can't list the folder or finds nothing, it leaves the old file alone.
+4. AS5 looks at games.json once a second for about 15 seconds after start and reloads the list when the titles changed. A half-written or damaged file is ignored and tried again.
 
-The exporter opens the copied database in SQLite read-only mode. AS5 reads the JSON with a 4 MB limit, validates title IDs, ignores malformed rows, and never executes paths or commands from the file.
+On the very first start Torbinal may look for the script before AS5 has written it. The list then arrives at the second start, and AS5 says so on screen.
 
-This import is a fallback data source. It does not grant AS5 access to protected folders, and imported title records do not guarantee the corresponding game files are still installed. Remove or replace the JSON and rebuild the list to refresh the imported records.
+## Rules
+
+- A valid games.json alone decides what is installed. app.db only adds names, sizes and artwork to those titles.
+- `source` is required. Files made by `tools/export_games.py` have none, because they copy app.db, which also lists titles that are not installed. AS5 no longer accepts them as proof of installation.
+- Without a valid games.json AS5 keeps the last good list, or shows a short setup message when there is none.
+- Settings > Storage > Scan installed games via FTP still writes the same file and is optional.
+- AS5 reads at most 4 MB, checks every title ID, and never runs anything from the file.
+
+## Logs
+
+- `/data/AS5/games-sync.log`: script copy and what AS5 saw in games.json after start
+- `/data/AS5/detect.log`: the full game scan
+- `/data/AS5/library/autorun.log`: result of the last script run
+- `/data/torbinal/mini.log`: Torbinal's own log, look for `AUTORUN`

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 
 echo "::group::Install build packages"
 sudo apt-get update -y
-sudo apt-get install -y --no-install-recommends clang lld llvm make curl jq unzip file python3-pil python3-numpy fonts-dejavu-core
+sudo apt-get install -y --no-install-recommends clang lld llvm make curl jq unzip file python3-pil python3-numpy fonts-dejavu-core lua5.4
 clang --version
 ld.lld --version
 echo "::endgroup::"
@@ -20,7 +20,12 @@ clang++ -std=gnu++17 -O1 -Wall -Wextra -Isrc -o build/hosttest/library_tests \
   tests/library_tests.cpp src/library_core.cpp src/json_mini.cpp
 clang++ -std=gnu++17 -O1 -Wall -Wextra -Isrc -o build/hosttest/rawg_tests \
   tests/rawg_tests.cpp src/rawg_core.cpp src/json_mini.cpp
+clang++ -std=gnu++17 -O1 -Wall -Wextra -Isrc -o build/hosttest/installed_list_tests \
+  tests/installed_list_tests.cpp src/installed_list.cpp src/json_mini.cpp
 (cd build/hosttest && ./library_tests && ./rawg_tests)
+# The Torbinal autorun script against a fake console, then AS5's reader on its output.
+lua5.4 tests/autorun_tests.lua assets/autorun/NGLN00001.lua build/hosttest/autorun_games.json
+build/hosttest/installed_list_tests build/hosttest/autorun_games.json assets/autorun/NGLN00001.lua
 echo "::endgroup::"
 
 echo "::group::Download OpenOrbis PS4 Toolchain (latest release)"

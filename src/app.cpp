@@ -3,6 +3,8 @@
 #include "app.h"
 #include "user_library.h"
 #include "library_db.h"
+#include "game_import.h"
+#include "installed_list.h"
 #include "ui.h"
 #include "audio.h"
 #include "input.h"
@@ -20,6 +22,8 @@
 #include <mutex>
 #include <memory>
 #include <algorithm>
+
+#include <sys/stat.h>
 
 namespace as5 {
 
@@ -245,6 +249,65 @@ void rescanLibrary() {
     A.scanDone = 0;
     A.scanTotal = 0;
     if (!startScan(false)) A.scanning = false;
+}
+
+// ---- installed-games list written by Torbinal (docs/GAME_LIBRARY_IMPORT.md) ----
+static const char* SYNC_LOG = "/data/AS5/games-sync.log";
+static std::atomic<unsigned long long> s_wantList{0};   // stamp of a changed games.json, 0 = none
+static std::atomic<bool> s_watching{false};
+static installed::ScriptResult s_script = installed::SCRIPT_FAILED;
+
+static void syncLog(const std::string& line, const char* mode = "a") {
+    printf("[AS5] games list: %s\n", line.c_str());
+    FILE* f = fopen(SYNC_LOG, mode);
+    if (!f) return;
+    fprintf(f, "%s\n", line.c_str());
+    fclose(f);
+}
+
+// Runs first in run(), so the script is in place as early as possible: Torbinal
+// looks for it about a second after AS5 starts.
+static void setupAutorun() {
+    mkdir("/data/AS5", 0777);
+    std::string note;
+    s_script = installed::installScript("/app0/assets/autorun/NGLN00001.lua", "/data/torbinal", note);
+    syncLog("autorun script: " + note, "w");
+}
+
+// Torbinal rewrites games.json shortly after AS5 starts. Looks at it once a
+// second for 15 seconds; the main loop starts the rescan.
+static void watchGamesJson() {
+    std::string last;
+    for (int i = 0; i < 15; i++) {
+        sceKernelUsleep(900000);
+        std::string first, second, note;
+        bool ok = installed::readFile(GAME_JSON_PATH, first, note);
+        sceKernelUsleep(100000);
+        if (ok && installed::readFile(GAME_JSON_PATH, second, note)) {
+            installed::List list;
+            if (installed::poll(first, second, gameJsonStamp(), list, note) == installed::POLL_NEW) s_wantList = list.stamp;
+        }
+        if (note != last) { syncLog(note); last = note; }
+    }
+    s_watching = false;
+}
+
+static void reloadChangedList() {
+    unsigned long long want = s_wantList;
+    if (want == 0 || A.scanning) return;
+    if (!s_wantList.compare_exchange_strong(want, 0)) return;
+    if (want != gameJsonStamp()) rescanLibrary();   // else the running scan already used it
+}
+
+std::string libraryNotice(bool& busy) {
+    busy = A.scanning || s_watching;
+    if (A.scanning && A.scanTotal > 0) return "Reading your games " + std::to_string((int)A.scanDone) + " / " + std::to_string((int)A.scanTotal);
+    if (busy) return "Reading your games...";
+    if (s_script == installed::SCRIPT_NO_TORBINAL)
+        return "AS5 needs Torbinal to see which games are installed. Install Torbinal with its Lua pack, add it to AS5, then reopen AS5.";
+    if (s_script == installed::SCRIPT_INSTALLED || s_script == installed::SCRIPT_UPDATED)
+        return "Setup is almost done. Close AS5 and open it again to load your games.";
+    return "No games list from Torbinal yet. Check that Torbinal is added to AS5 and its Lua pack is on autoload, then reopen AS5.";
 }
 
 static void adoptLibrary() {
@@ -567,6 +630,7 @@ static void drawToast() {
 int run() {
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("[AS5] AS5 %s (PKG APP_VER %s)\n", AS5_VERSION_STRING, AS5_APP_VER);
+    setupAutorun();
     A.back.assign((size_t)W * H, 0xFF000000u);
     A.cv.px = A.back.data(); A.cv.w = W; A.cv.h = H;
     if (!gfx::videoInit(W, H)) {
@@ -619,6 +683,13 @@ int run() {
         }
     }
 
+    s_watching = true;
+    try {
+        std::thread(watchGamesJson).detach();
+    } catch (...) {
+        s_watching = false;
+    }
+
     A.now = nowSec();
     finishSession(wallTime());   // AS5 restarted after a game: record that session
     A.lastWall = wallTime();
@@ -638,6 +709,7 @@ int run() {
         A.lastWall = wall;
 
         adoptLibrary();
+        reloadChangedList();
         mylib::onFrame();
         input::poll(t);
 
