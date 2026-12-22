@@ -116,6 +116,45 @@ static bool pasvEndpoint(const std::string& line, std::string& ip, int& port) {
     return port > 0;
 }
 
+// Open an FTP passive data connection. Some GoldHEN builds advertise
+// 0.0.0.0 or an unreachable interface in the 227 response; in that case,
+// retry the same passive port against the configured control host.
+static int passiveDataSocket(int ctl, const std::string& controlHost, std::string& detail) {
+    std::string line, dataIp;
+    int port = 0;
+    int code = command(ctl, "PASV", line);
+    if (code == 227 && pasvEndpoint(line, dataIp, port)) {
+        int fd = connectHost(dataIp.c_str(), port);
+        if (fd >= 0) return fd;
+        if (dataIp != controlHost) {
+            fd = connectHost(controlHost.c_str(), port);
+            if (fd >= 0) return fd;
+        }
+    }
+
+    // EPSV carries only a port and always uses the control connection's host.
+    code = command(ctl, "EPSV", line);
+    if (code == 229) {
+        size_t a = line.find('('), b = line.find(')', a == std::string::npos ? 0 : a + 1);
+        if (a != std::string::npos && b != std::string::npos) {
+            std::string tuple = line.substr(a + 1, b - a - 1);
+            size_t last = tuple.find_last_of('|');
+            if (last != std::string::npos) {
+                size_t prev = tuple.find_last_of('|', last > 0 ? last - 1 : 0);
+                if (prev != std::string::npos) {
+                    int p = atoi(tuple.substr(prev + 1, last - prev - 1).c_str());
+                    if (p > 0 && p <= 65535) {
+                        int fd = connectHost(controlHost.c_str(), p);
+                        if (fd >= 0) return fd;
+                    }
+                }
+            }
+        }
+    }
+    detail = "Could not open an FTP passive data connection (PASV/EPSV).";
+    return -1;
+}
+
 bool downloadAppDb(std::string& detail) {
     std::string h = host();
     int ctl = connectHost(h.c_str(), FTP_PORT);
@@ -136,13 +175,8 @@ bool downloadAppDb(std::string& detail) {
     }
     if (code != 230) { close(ctl); detail = "FTP anonymous login was rejected (blank and standard anonymous login tried)."; return false; }
     if (command(ctl, "TYPE I", line) != 200) { close(ctl); detail = "FTP server refused binary transfer mode."; return false; }
-    code = command(ctl, "PASV", line);
-    std::string dataIp; int dataPort = 0;
-    if (code != 227 || !pasvEndpoint(line, dataIp, dataPort)) {
-        close(ctl); detail = "FTP passive data connection was not available."; return false;
-    }
-    int data = connectHost(dataIp.c_str(), dataPort);
-    if (data < 0) { close(ctl); detail = "Could not open the FTP passive data connection."; return false; }
+    int data = passiveDataSocket(ctl, h, detail);
+    if (data < 0) { close(ctl); return false; }
     code = command(ctl, "RETR /system_data/priv/mms/app.db", line);
     if (code != 125 && code != 150) {
         close(data); close(ctl); detail = "GoldHEN FTP could not read app.db (server response " + std::to_string(code) + ")."; return false;
@@ -226,13 +260,8 @@ bool exportUserAppsJson(std::string& detail) {
         detail = "FTP login failed (reply " + std::to_string(lastCode) + "): " + lastReply;
         return false;
     }
-    code = command(ctl, "PASV", line);
-    std::string dataIp; int dataPort = 0;
-    if (code != 227 || !pasvEndpoint(line, dataIp, dataPort)) {
-        close(ctl); detail = "FTP passive listing connection was not available."; return false;
-    }
-    int data = connectHost(dataIp.c_str(), dataPort);
-    if (data < 0) { close(ctl); detail = "Could not open FTP passive listing connection."; return false; }
+    int data = passiveDataSocket(ctl, h, detail);
+    if (data < 0) { close(ctl); return false; }
     code = command(ctl, "NLST /user/app", line);
     if (code != 125 && code != 150) {
         close(data); close(ctl);
@@ -301,7 +330,12 @@ bool exportUserAppsJson(std::string& detail) {
         return false;
     }
     detail = "Created /data/AS5/library/games.json with " + std::to_string(ids.size()) +
-             " installed title ID(s). Names will be enriched when metadata is available.";
+             " installed title ID(s) from /user/app. First IDs: ";
+    for (size_t i = 0; i < ids.size() && i < 8; ++i) {
+        if (i) detail += ", ";
+        detail += ids[i];
+    }
+    detail += ". AS5 will match these IDs against app.db.";
     return true;
 }
 
