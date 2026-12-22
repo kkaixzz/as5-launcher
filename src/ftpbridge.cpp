@@ -346,9 +346,20 @@ static bool s_exportReady = false;
 static bool s_exportOk = false;
 static std::string s_exportDetail;
 
+static void exportDebug(const char* stage) {
+    mkdir("/data/AS5", 0777);
+    mkdir("/data/AS5/ftp", 0777);
+    FILE* f = fopen("/data/AS5/ftp/scan-debug.log", "ab");
+    if (!f) return;
+    fprintf(f, "%s\\n", stage);
+    fclose(f);
+}
+
 static void* exportWorker(void*) {
+    exportDebug("worker: entered");
     std::string detail;
     bool ok = exportUserAppsJson(detail);
+    exportDebug(ok ? "worker: FTP export succeeded" : "worker: FTP export returned an error");
     {
         std::lock_guard<std::mutex> lock(s_exportMutex);
         s_exportOk = ok;
@@ -356,33 +367,47 @@ static void* exportWorker(void*) {
         s_exportReady = true;
         s_exportBusy = false;
     }
+    exportDebug("worker: result published");
     return nullptr;
 }
 
 bool startExportUserAppsJson(std::string& error) {
+    exportDebug("start: entered");
     std::lock_guard<std::mutex> lock(s_exportMutex);
     if (s_exportBusy) { error = "The FTP game export is already running."; return false; }
     s_exportBusy = true;
     s_exportReady = false;
     s_exportDetail.clear();
+    exportDebug("start: state reset");
     OrbisPthreadAttr attr;
     int r = scePthreadAttrInit(&attr);
     if (r < 0) {
         s_exportBusy = false;
+        exportDebug("start: pthread attr init failed");
         error = "AS5 could not initialize the FTP worker.";
         return false;
     }
-    // FTP resolver/socket code plus C++ strings/vectors need a larger PS4 worker stack.
-    scePthreadAttrSetstacksize(&attr, 512 * 1024);
+    exportDebug("start: pthread attr initialized");
+    r = scePthreadAttrSetstacksize(&attr, 1024 * 1024);
+    if (r < 0) {
+        scePthreadAttrDestroy(&attr);
+        s_exportBusy = false;
+        exportDebug("start: pthread stack setup failed");
+        error = "AS5 could not configure the FTP worker stack.";
+        return false;
+    }
+    exportDebug("start: pthread stack configured");
     OrbisPthread thread;
     r = scePthreadCreate(&thread, &attr, exportWorker, nullptr, "AS5FtpExport");
+    exportDebug(r < 0 ? "start: pthread create failed" : "start: pthread created");
     scePthreadAttrDestroy(&attr);
     if (r < 0) {
         s_exportBusy = false;
         error = "AS5 could not start the FTP worker.";
         return false;
     }
-    scePthreadDetach(thread);
+    r = scePthreadDetach(thread);
+    exportDebug(r < 0 ? "start: pthread detach failed" : "start: pthread detached");
     error.clear();
     return true;
 }
