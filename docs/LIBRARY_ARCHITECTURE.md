@@ -16,3 +16,5 @@ AS5 owns a normalized SQLite database at `/data/AS5/library/as5-library.db`. The
 - `artwork_cache`: reserved AS5-owned icon/background cache paths, separate from console paths.
 
 The snapshot upserts all current entries and deletes stale entries only after all writes succeed. A failed write rolls back, preserving the previous snapshot. Scans with no usable installation source are rejected before persistence. Account-specific `.lib` files remain separate for user-curated collections.
+
+A valid `games.json` is the only authority on what is installed. See `GAME_LIBRARY_IMPORT.md`.

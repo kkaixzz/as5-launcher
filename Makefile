@@ -49,7 +49,7 @@ CXXFLAGS := $(CFLAGS) -isystem $(TOOLCHAIN)/include/c++/v1 -std=gnu++17 -D_DEFAU
 SQLITE_FLAGS := -DSQLITE_ENABLE_DESERIALIZE -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_WAL -DSQLITE_MAX_MMAP_SIZE=0 -DSQLITE_OMIT_SHARED_CACHE -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_OMIT_DEPRECATED -DSQLITE_TEMP_STORE=3 -w
 LDFLAGS  := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr -L$(TOOLCHAIN)/lib $(LIBS) $(TOOLCHAIN)/lib/crt1.o
 
-PKGFILES = eboot.bin sce_sys/param.sfo sce_sys/icon0.png $(wildcard sce_sys/pic1.png) $(wildcard sce_sys/about/right.sprx) $(wildcard sce_module/*.prx) $(wildcard assets/fonts/*) $(wildcard assets/audio/*/*.wav)
+PKGFILES = eboot.bin sce_sys/param.sfo sce_sys/icon0.png $(wildcard sce_sys/pic1.png) $(wildcard sce_sys/about/right.sprx) $(wildcard sce_module/*.prx) $(wildcard assets/fonts/*) $(wildcard assets/audio/*/*.wav) $(wildcard assets/autorun/*.lua)
 
 .PHONY: all clean clean-build force-sfo
 

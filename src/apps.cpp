@@ -34,7 +34,8 @@ static const char* OWN_TITLE_ID = "NGLN00001";
 static const char* CACHE_PATH = "/data/AS5/library.cache";
 // 3: game/app classification and the external metadata paths changed, so lists
 // cached by older builds are discarded instead of being shown.
-static const int CACHE_VERSION = 3;
+// 4: older caches could hold app.db titles that are not installed.
+static const int CACHE_VERSION = 4;
 
 // ---- detection report ----
 // Only paths, error codes, counts, categories and title IDs are recorded: no
@@ -748,9 +749,10 @@ void scanLibrary(Library& lib, ProgressFn fn) {
     lib.hidden = 0;
     int appError = 0, metaError = 0, systemError = 0, privMetaError = 0, extError = 0, extMetaError = 0, optionalError = 0;
     std::string jsonNote;
-    int jsonCount = importGameJson(all, dbSize, jsonNote);
+    bool jsonValid = false;
+    int jsonCount = importGameJson(all, dbSize, jsonNote, jsonValid);
     summary("JSON game-library import", jsonNote);
-    if (jsonCount > 0) lib.source = "games.json (" + std::to_string(jsonCount) + ")";
+    if (jsonValid) lib.source = "games.json (" + std::to_string(jsonCount) + ")";
     int dbCount = 0;
 #ifdef NGL_USE_SQLITE
     dbCount = readAppDb(all, dbSize);
@@ -781,15 +783,22 @@ void scanLibrary(Library& lib, ProgressFn fn) {
     // In a sandboxed PKG, all title directories may be outside the process view.
     // Mark this separately so the caller preserves the last-known-good cache
     // instead of replacing it with an empty list derived from inaccessible paths.
-    const bool installPathsUnavailable =
-        dbCount > 0 && jsonCount == 0 &&
-        dirCount == 0 && systemCount == 0 && metaCount == 0 &&
-        privMetaCount == 0 && extCount == 0 && extMetaCount == 0;
+    const bool installPathsUnavailable = !jsonValid && dirCount == 0 && extCount == 0 &&
+        (dbCount > 0 || systemCount > 0 || metaCount > 0 || privMetaCount > 0 || extMetaCount > 0);
     if (installPathsUnavailable) {
         lib.source = "app.db only; installation paths unavailable (" +
                      std::to_string(dbCount) + " records)";
         summary("Installed-title check",
                 "app.db was readable, but no installed app or metadata directories were visible; scan is non-authoritative");
+    }
+
+    // A valid games.json alone decides what is installed. The other sources only
+    // add names, sizes and artwork to its titles.
+    if (jsonValid) {
+        size_t merged = all.size();
+        all.erase(std::remove_if(all.begin(), all.end(), [](const AppEntry& a) { return !a.installedVerified; }), all.end());
+        dlog("games.json decides what is installed: %d title(s) from other sources dropped", (int)(merged - all.size()));
+        lib.source = "games.json (" + std::to_string(jsonCount) + ")";
     }
 
     size_t withOwn = all.size();

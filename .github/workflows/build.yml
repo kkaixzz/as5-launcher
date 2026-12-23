@@ -26,6 +26,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash ci/build.sh
 
+      # Test download for pull request 2 only. No release is touched.
+      - name: Upload test build of pull request 2
+        if: github.ref == 'refs/heads/torbinal-autorun-games-list'
+        uses: actions/upload-artifact@v4
+        with:
+          name: AS5-TEST-BUILD-PR2-${{ github.sha }}
+          path: out/*.pkg
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Publish development update for AS5 Updater
         if: github.ref == 'refs/heads/as5-rebuild'
         env:
