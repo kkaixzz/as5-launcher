@@ -69,13 +69,15 @@ static void testPoll() {
 
 static void testScript(const std::string& dir, const std::string& real) {
     std::string note, tor = dir + "/torbinal", dst = tor + "/autorun/NGLN00001.lua", src = dir + "/bundled.lua";
-    CHECK(installed::scriptVersion(get(real)) > 0);
+    CHECK(installed::scriptVersion(get(real)) > 1);
     CHECK(installed::installScript(real, tor, note) == installed::SCRIPT_NO_TORBINAL);
     CHECK(access(tor.c_str(), F_OK) != 0);   // no folder is made for a missing Torbinal
     mkdir(tor.c_str(), 0777);
     CHECK(installed::installScript(real, tor, note) == installed::SCRIPT_INSTALLED && get(dst) == get(real));
     CHECK(access((dst + ".tmp").c_str(), F_OK) != 0);
     CHECK(installed::installScript(real, tor, note) == installed::SCRIPT_CURRENT);
+    put(dst, "-- AS5-AUTORUN-SCRIPT v1\nthe first test build's script\n");
+    CHECK(installed::installScript(real, tor, note) == installed::SCRIPT_UPDATED && get(dst) == get(real));
     put(src, "-- AS5-AUTORUN-SCRIPT v900\nnew\n");
     CHECK(installed::installScript(src, tor, note) == installed::SCRIPT_UPDATED && get(dst) == get(src));
     CHECK(installed::installScript(real, tor, note) == installed::SCRIPT_CURRENT && get(dst) == get(src));   // no downgrade

@@ -12,8 +12,8 @@ A normal PS4 app can't look inside `/user/app`, so AS5 can't see by itself which
 
 1. AS5 carries the script `assets/autorun/NGLN00001.lua`. At every start it copies it to `/data/torbinal/autorun/NGLN00001.lua` when it is missing or older. A file there without AS5's marker line is never touched. Nothing is written when `/data/torbinal` does not exist.
 2. Torbinal V1.3.1 or newer runs that script each time AS5 starts. It needs the Lua pack, installed and on autoload.
-3. The script lists `/user/app` (and external storage) and writes games.json. If it can't list the folder or finds nothing, it leaves the old file alone.
-4. AS5 looks at games.json once a second for about 15 seconds after start and reloads the list when the titles changed. A half-written or damaged file is ignored and tried again.
+3. The script lists `/user/app` (and external storage) and writes games.json. If `/user/app` can't be read yet, it tries up to 20 times, one second apart, and logs each answer. If it never can, or finds nothing, it leaves the old file alone.
+4. AS5 looks at games.json once a second for about 45 seconds after start, longer than the script keeps trying, and reloads the list when the titles changed. A half-written or damaged file is ignored and tried again.
 
 On the very first start Torbinal may look for the script before AS5 has written it. The list then arrives at the second start, and AS5 says so on screen.
 
@@ -29,5 +29,5 @@ On the very first start Torbinal may look for the script before AS5 has written 
 
 - `/data/AS5/games-sync.log`: script copy and what AS5 saw in games.json after start
 - `/data/AS5/detect.log`: the full game scan
-- `/data/AS5/library/autorun.log`: result of the last script run
+- `/data/AS5/library/autorun.log`: every try and the result of the last script run
 - `/data/torbinal/mini.log`: Torbinal's own log, look for `AUTORUN`

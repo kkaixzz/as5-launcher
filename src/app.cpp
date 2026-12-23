@@ -253,6 +253,8 @@ void rescanLibrary() {
 
 // ---- installed-games list written by Torbinal (docs/GAME_LIBRARY_IMPORT.md) ----
 static const char* SYNC_LOG = "/data/AS5/games-sync.log";
+// Must be longer than the autorun script keeps trying (TRIES x PAUSE, 20 s).
+static const int WATCH_SECONDS = 45;
 static std::atomic<unsigned long long> s_wantList{0};   // stamp of a changed games.json, 0 = none
 static std::atomic<bool> s_watching{false};
 static installed::ScriptResult s_script = installed::SCRIPT_FAILED;
@@ -275,10 +277,10 @@ static void setupAutorun() {
 }
 
 // Torbinal rewrites games.json shortly after AS5 starts. Looks at it once a
-// second for 15 seconds; the main loop starts the rescan.
+// second for WATCH_SECONDS; the main loop starts the rescan.
 static void watchGamesJson() {
     std::string last;
-    for (int i = 0; i < 15; i++) {
+    for (int i = 0; i < WATCH_SECONDS; i++) {
         sceKernelUsleep(900000);
         std::string first, second, note;
         bool ok = installed::readFile(GAME_JSON_PATH, first, note);
@@ -300,7 +302,7 @@ static void reloadChangedList() {
 }
 
 std::string libraryNotice(bool& busy) {
-    busy = A.scanning || s_watching;
+    busy = A.scanning || (s_watching && s_script != installed::SCRIPT_NO_TORBINAL);
     if (A.scanning && A.scanTotal > 0) return "Reading your games " + std::to_string((int)A.scanDone) + " / " + std::to_string((int)A.scanTotal);
     if (busy) return "Reading your games...";
     if (s_script == installed::SCRIPT_NO_TORBINAL)
