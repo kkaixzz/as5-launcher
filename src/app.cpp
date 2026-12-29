@@ -5,6 +5,7 @@
 #include "library_db.h"
 #include "game_import.h"
 #include "installed_list.h"
+#include "sandbox.h"
 #include "ui.h"
 #include "audio.h"
 #include "input.h"
@@ -252,6 +253,7 @@ void rescanLibrary() {
 }
 
 // ---- installed-games list written by Torbinal (docs/GAME_LIBRARY_IMPORT.md) ----
+// Only used when AS5 can't read the console's own folders (src/sandbox.h).
 static const char* SYNC_LOG = "/data/AS5/games-sync.log";
 // Must be longer than the autorun script keeps trying (TRIES x PAUSE, 20 s).
 static const int WATCH_SECONDS = 45;
@@ -272,7 +274,7 @@ static void syncLog(const std::string& line, const char* mode = "a") {
 static void setupAutorun() {
     mkdir("/data/AS5", 0777);
     std::string note;
-    s_script = installed::installScript("/app0/assets/autorun/NGLN00001.lua", "/data/torbinal", note);
+    s_script = installed::installScript(sandbox::appFile("assets/autorun/NGLN00001.lua"), "/data/torbinal", note);
     syncLog("autorun script: " + note, "w");
 }
 
@@ -305,11 +307,11 @@ std::string libraryNotice(bool& busy) {
     busy = A.scanning || (s_watching && s_script != installed::SCRIPT_NO_TORBINAL);
     if (A.scanning && A.scanTotal > 0) return "Reading your games " + std::to_string((int)A.scanDone) + " / " + std::to_string((int)A.scanTotal);
     if (busy) return "Reading your games...";
-    if (s_script == installed::SCRIPT_NO_TORBINAL)
-        return "AS5 needs Torbinal to see which games are installed. Install Torbinal with its Lua pack, add it to AS5, then reopen AS5.";
+    if (sandbox::outside())
+        return "No installed games or apps were found. Settings > Storage shows what AS5 looked at.";
     if (s_script == installed::SCRIPT_INSTALLED || s_script == installed::SCRIPT_UPDATED)
         return "Setup is almost done. Close AS5 and open it again to load your games.";
-    return "No games list from Torbinal yet. Check that Torbinal is added to AS5 and its Lua pack is on autoload, then reopen AS5.";
+    return "AS5 can't see your games yet. Make sure GoldHEN is running, then close AS5 and open it again.";
 }
 
 static void adoptLibrary() {
@@ -639,8 +641,8 @@ int run() {
         printf("[AS5] video init failed\n");
         for (;;) sceKernelUsleep(1000000);
     }
-    A.reg.load("/app0/assets/fonts/Regular.ttf");
-    if (!A.bold.load("/app0/assets/fonts/Bold.ttf")) A.bold.load("/app0/assets/fonts/Regular.ttf");
+    A.reg.load(sandbox::appFile("assets/fonts/Regular.ttf").c_str());
+    if (!A.bold.load(sandbox::appFile("assets/fonts/Bold.ttf").c_str())) A.bold.load(sandbox::appFile("assets/fonts/Regular.ttf").c_str());
     ui::bind(&A.cv, &A.reg, &A.bold);
     sceSystemServiceHideSplashScreen();
 
@@ -649,6 +651,11 @@ int run() {
     A.sysUser = platform::userName(A.userId);
     platform::clockParams(A.sysH24, A.tzMin, A.dst);
     input::init(A.userId);
+
+    // The console's list of installed titles is outside AS5's own folder. Ask
+    // GoldHEN for access before anything reads it, and before other threads start.
+    sandbox::leave();
+    printf("[AS5] console folders: %s\n", sandbox::note().c_str());
 
     A.store.load();
     std::string libraryDbInitError;
@@ -685,11 +692,14 @@ int run() {
         }
     }
 
-    s_watching = true;
-    try {
-        std::thread(watchGamesJson).detach();
-    } catch (...) {
-        s_watching = false;
+    // The direct scan needs no second list; only wait for Torbinal without it.
+    if (!sandbox::outside()) {
+        s_watching = true;
+        try {
+            std::thread(watchGamesJson).detach();
+        } catch (...) {
+            s_watching = false;
+        }
     }
 
     A.now = nowSec();

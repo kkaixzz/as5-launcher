@@ -7,7 +7,7 @@ TITLE      := AS5
 #   - the in-app version label and the updater (-DAS5_VERSION_STRING, see src/version.h)
 #   - param.sfo APP_VER and VERSION: MAJOR.MINOR.PATCH -> MM.mp, e.g. 2.1.2 -> 02.12
 #   - the GitHub release title written by CI (make -s print-AS5_VERSION)
-AS5_VERSION := 2.2.5-dev
+AS5_VERSION := 2.2.6-dev
 VERSION    := $(shell echo '$(AS5_VERSION)' | sed -nE 's/^v?([0-9]+)\.([0-9])\.([0-9])([-+].*)?$$/\1 \2\3/p' | awk '{ printf "%02d.%s", $$1, $$2 }')
 ifeq ($(VERSION),)
 $(error AS5_VERSION '$(AS5_VERSION)' must be MAJOR.MINOR.PATCH with a one-digit minor and patch, e.g. 2.1.2-dev)
@@ -51,7 +51,7 @@ LDFLAGS  := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr -L$(T
 
 PKGFILES = eboot.bin sce_sys/param.sfo sce_sys/icon0.png $(wildcard sce_sys/pic1.png) $(wildcard sce_sys/about/right.sprx) $(wildcard sce_module/*.prx) $(wildcard assets/fonts/*) $(wildcard assets/audio/*/*.wav) $(wildcard assets/autorun/*.lua)
 
-.PHONY: all clean clean-build force-sfo
+.PHONY: all clean clean-build force-sfo check-paths
 
 # make -s print-AS5_VERSION, print-VERSION, print-TITLE_ID, print-CONTENT_ID, print-AS5_COMMIT (used by CI)
 print-%:
@@ -60,7 +60,13 @@ print-%:
 # Always regenerate param.sfo. Cached timestamps can otherwise leave an old APP_VER in the PKG.
 force-sfo:
 
-all: $(CONTENT_ID).pkg
+all: check-paths $(CONTENT_ID).pkg
+
+# "/app0" stops working once AS5 has access to the console's folders, so only
+# src/sandbox.cpp may name it; everything else goes through sandbox::appFile().
+check-paths:
+	@if grep -nE '"/app0' src/*.cpp src/*.h src/*.inc | grep -v '^src/sandbox\.cpp:'; then \
+	  echo 'error: use sandbox::appFile() instead of a fixed /app0 path'; exit 1; fi
 
 $(CONTENT_ID).pkg: pkg.gp4
 	$(TOOLBIN)/PkgTool.Core pkg_build $< .
