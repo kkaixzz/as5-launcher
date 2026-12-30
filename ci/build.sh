@@ -1,13 +1,25 @@
 #!/usr/bin/env bash
-# CI build script for Next-Gen Launcher (GitHub Actions, ubuntu-24.04).
+# CI build script for AS5 (GitHub Actions, ubuntu-24.04).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 echo "::group::Install build packages"
 sudo apt-get update -y
-sudo apt-get install -y --no-install-recommends clang lld llvm make curl jq unzip file python3-pil fonts-dejavu-core
+sudo apt-get install -y --no-install-recommends clang lld llvm make curl jq unzip file python3-pil python3-numpy fonts-dejavu-core
 clang --version
 ld.lld --version
+echo "::endgroup::"
+
+echo "::group::Host self-checks (tests/)"
+# Builds the console-independent code for this PC and runs its checks: the My
+# games library files, and the rules for installed titles and their tabs. Any
+# failed check stops the build before the PKG is made.
+mkdir -p build/hosttest
+clang++ -std=gnu++17 -O1 -Wall -Wextra -Isrc -o build/hosttest/library_tests \
+  tests/library_tests.cpp src/library_core.cpp
+clang++ -std=gnu++17 -O1 -Wall -Wextra -Isrc -o build/hosttest/titles_tests \
+  tests/titles_tests.cpp src/titles.cpp
+(cd build/hosttest && ./library_tests && ./titles_tests)
 echo "::endgroup::"
 
 echo "::group::Download OpenOrbis PS4 Toolchain (latest release)"
@@ -55,6 +67,11 @@ curl -fsSL --retry 3 "$FONTBASE/Poppins-Regular.ttf" -o assets/fonts/Regular.ttf
 curl -fsSL --retry 3 "$FONTBASE/Poppins-SemiBold.ttf" -o assets/fonts/Bold.ttf || cp /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf assets/fonts/Bold.ttf
 curl -fsSL --retry 3 "$FONTBASE/OFL.txt" -o assets/fonts/OFL.txt || true
 python3 ci/make_assets.py
+# AS5 sounds: committed WAVs are used as they are; any missing file is regenerated.
+# The move, click, back, tab and window sounds are then made by gen_ui_sounds.py.
+python3 tools/gen_audio.py --check || python3 tools/gen_audio.py
+python3 tools/gen_ui_sounds.py
+ls -la assets/audio/*/
 file sce_sys/icon0.png sce_sys/pic1.png || true
 for m in libc.prx libSceFios2.prx; do
   P=$(find "$OO_PS4_TOOLCHAIN" -type f -name "$m" | head -n1 || true)
@@ -64,14 +81,54 @@ R=$(find "$OO_PS4_TOOLCHAIN" -type f -name right.sprx | head -n1 || true)
 if [ -n "$R" ]; then cp "$R" sce_sys/about/right.sprx; echo "about: $R"; fi
 echo "::endgroup::"
 
+echo "::group::Verify the CA certificates bundled for update downloads"
+# src/update_certs.h is compiled into the updater; a single wrong character
+# would make the console reject the certificate, so every block is checked.
+python3 ci/check_update_certs.py src/update_certs.h
+echo "::endgroup::"
+
+echo "::group::OpenSSL 1.1 for PkgTool.Core"
+# PkgTool.Core is a .NET app that needs libssl 1.1; ubuntu-24.04 only ships
+# OpenSSL 3, so packaging aborts with "No usable version of libssl was found".
+# Install the Ubuntu 20.04 (focal) libssl1.1 runtime package next to OpenSSL 3.
+if ! ldconfig -p | grep -q 'libssl.so.1.1'; then
+  DEB=""
+  for BASE in http://security.ubuntu.com/ubuntu/pool/main/o/openssl http://archive.ubuntu.com/ubuntu/pool/main/o/openssl; do
+    NAME=$(curl -fsSL "$BASE/" 2>/dev/null | grep -o 'libssl1\.1_1\.1\.1f-1ubuntu2[0-9.]*_amd64\.deb' | sort -uV | tail -n1 || true)
+    if [ -n "$NAME" ] && curl -fsSL --retry 3 "$BASE/$NAME" -o /tmp/libssl1.1.deb; then DEB="$BASE/$NAME"; break; fi
+  done
+  if [ -z "$DEB" ]; then
+    DEB=http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2_amd64.deb
+    curl -fsSL --retry 3 "$DEB" -o /tmp/libssl1.1.deb
+  fi
+  echo "libssl1.1 from $DEB"
+  sudo dpkg -i /tmp/libssl1.1.deb
+fi
+ldconfig -p | grep 'libssl.so.1.1' || echo "::warning::libssl1.1 still missing; packaging may fail"
+echo "::endgroup::"
+
 echo "::group::Compile and package"
+# Never reuse stale eboot, GP4, PKG, or SFO outputs from a previous build.
+make clean
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
-if [ "$SQLITE_OK" = "1" ] && make USE_SQLITE=1; then
-  echo "Built WITH app.db (SQLite) support"
-else
-  echo "::warning::Build with SQLite failed or SQLite unavailable - rebuilding without app.db support (folder scan only)"
-  make clean-build
-  make USE_SQLITE=0
+# Every make run is logged; on failure the compiler errors are also posted as
+# annotations (ci/annotate_log.py) so they can be read without the full log.
+run_make() {
+  local log="$1"; shift
+  set +e
+  make "$@" 2>&1 | tee "$log"
+  local rc=${PIPESTATUS[0]}
+  set -e
+  if [ "$rc" != "0" ]; then python3 ci/annotate_log.py "$log" "make $*" || true; fi
+  return "$rc"
+}
+if [ "$SQLITE_OK" != "1" ]; then
+  echo "::error::SQLite could not be downloaded; AS5 needs it for its own library database."
+  exit 2
+fi
+if ! run_make /tmp/make-sqlite.log USE_SQLITE=1; then
+  echo "::error::The AS5 build failed."
+  exit 2
 fi
 echo "::endgroup::"
 
@@ -79,3 +136,14 @@ mkdir -p out
 PKG=$(ls *.pkg | head -n1)
 cp "$PKG" out/
 ls -la out
+
+echo "::group::Verify the version inside the PKG"
+# AS5_VERSION in the Makefile is the single source; APP_VER is derived from it.
+# Read the param.sfo back out of the finished PKG and fail on any mismatch.
+AS5_VERSION=$(make -s print-AS5_VERSION)
+AS5_APP_VER=$(make -s print-VERSION)
+echo "Makefile: AS5_VERSION=$AS5_VERSION  APP_VER/VERSION=$AS5_APP_VER"
+python3 ci/verify_pkg.py --sfo sce_sys/param.sfo --pkg "$PKG" --version "$AS5_VERSION" --app-ver "$AS5_APP_VER" \
+  --title-id "$(make -s print-TITLE_ID)" --content-id "$(make -s print-CONTENT_ID)"
+sha256sum "out/$PKG"
+echo "::endgroup::"

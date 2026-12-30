@@ -116,14 +116,26 @@ void strokeRoundRect(Canvas& c, float x, float y, float w, float h, float r, flo
     if (r > hh) r = hh;
     int x0, y0, x1, y1;
     bounds(c, x, y, w, h, x0, y0, x1, y1);
+    // Fast path: on rows away from the top and bottom edges, the part of the row
+    // between the corner arcs is inside the outline and can be skipped. That part
+    // ends where the arcs begin (|dx| = hw - r), not at hw - t: rounded corners
+    // curve inwards, so skipping up to hw - t used to cut the arcs away. On pill
+    // buttons (r = h / 2) only the straight top and bottom edges and short slivers
+    // at the ends were left, with seams where the arcs should join the edges.
+    // Every skipped pixel has distance < -(t + 1) from the outline, so it has no
+    // stroke coverage.
+    float skipX = hw - (r > t + 1.0f ? r : t + 1.0f);
     for (int yy = y0; yy < y1; yy++) {
         uint32_t* row = c.px + (size_t)yy * c.w;
         float dy = yy + 0.5f - cy;
-        // skip the empty middle of the shape quickly
         bool midRow = fabsf(dy) < hh - t - 1.0f;
         for (int xx = x0; xx < x1; xx++) {
             float dx = xx + 0.5f - cx;
-            if (midRow && fabsf(dx) < hw - t - 1.0f) { xx = (int)(cx + hw - t - 1.0f); continue; }
+            if (midRow && fabsf(dx) < skipX) {
+                int nx = (int)floorf(cx + skipX) - 1;   // never moves backwards
+                if (nx > xx) xx = nx;
+                continue;
+            }
             float d = rrDist(dx, dy, hw, hh, r);
             float cov = clampf01(0.5f - d) - clampf01(0.5f - (d + t));
             if (cov <= 0.0f) continue;

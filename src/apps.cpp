@@ -1,21 +1,60 @@
-// Installed-title discovery for Next-Gen Launcher.
-// 1) the system app database (/system_data/priv/mms/app.db) when it can be opened,
-// 2) plus the folder names in /user/app, with names/icons from /user/appmeta/<ID>/.
-// Every step is optional: missing files simply give a placeholder tile.
+// Installed-title discovery for AS5 (extended from Next-Gen Launcher 1.00).
+// GoldHEN opens the console's folders (sandbox.cpp). A title is installed when its
+// folder in /user/app, or in the same place on extended storage, holds a package.
+// Name, category and version come from param.sfo, pictures from the title's own
+// files. What is listed and in which tab it starts is decided in titles.cpp.
+// Every scan writes /data/AS5/detect.log with a reason for each skipped folder.
 #include "apps.h"
+#include "sandbox.h"
+#include "titles.h"
+#include "version.h"
 #include <stdio.h>
+#include <stdlib.h>
+#include <stdarg.h>
 #include <string.h>
 #include <ctype.h>
+#include <time.h>
 #include <dirent.h>
 #include <unistd.h>
+#include <sys/stat.h>
+#include <errno.h>
 #include <algorithm>
-#ifdef NGL_USE_SQLITE
-#include "sqlite3.h"
-#endif
+#include <map>
 
-static const char* OWN_TITLE_ID = "NGLN00001";
+static const char* CACHE_PATH = "/data/AS5/library.cache";
+// 5: updated games are listed; lists from older builds lack them.
+static const int CACHE_VERSION = 5;
+
+static const char* const PLACES[] = { "/user/app", "/mnt/ext0/user/app", "/mnt/ext1/user/app" };
+static const char* const PATCH_PLACES[] = { "/user/patch", "/mnt/ext0/user/patch", "/mnt/ext1/user/patch" };
+
+// ---- detection report ----
+// Only paths, error codes, counts, categories and title IDs are recorded: no
+// account names or other profile data. Runs on the library scan thread only.
+static const char* DETECT_LOG = "/data/AS5/detect.log";
+static std::string s_log;
+static std::vector<std::pair<std::string, std::string>> s_summary;
+static std::string s_cacheNote = "not read in this session (only read at start-up)";
+
+static void dlog(const std::string& line) {
+    printf("[AS5 detect] %s\n", line.c_str());
+    if (s_log.size() < 512 * 1024) s_log += line + "\n";
+}
+
+static void summary(const std::string& place, const std::string& result) {
+    s_summary.push_back(std::make_pair(place, result));
+    dlog(place + ": " + result);
+}
+
+static std::string errText(int err) { return "errno " + std::to_string(err) + " (" + strerror(err) + ")"; }
 
 static bool fileExists(const std::string& p) { return access(p.c_str(), F_OK) == 0; }
+
+static unsigned long long fileSize(const std::string& p) {
+    struct stat st;
+    if (stat(p.c_str(), &st) != 0) return 0;
+    return (unsigned long long)st.st_size;
+}
 
 static bool readSmallFile(const std::string& path, std::vector<uint8_t>& out, long maxSize) {
     FILE* f = fopen(path.c_str(), "rb");
@@ -30,169 +69,264 @@ static bool readSmallFile(const std::string& path, std::vector<uint8_t>& out, lo
     return r == (size_t)n;
 }
 
-static uint32_t rd32(const std::vector<uint8_t>& d, size_t o) {
-    if (o + 4 > d.size()) return 0;
-    return (uint32_t)d[o] | ((uint32_t)d[o + 1] << 8) | ((uint32_t)d[o + 2] << 16) | ((uint32_t)d[o + 3] << 24);
-}
-
-static uint16_t rd16(const std::vector<uint8_t>& d, size_t o) {
-    if (o + 2 > d.size()) return 0;
-    return (uint16_t)(d[o] | (d[o + 1] << 8));
-}
-
-// Minimal param.sfo reader: returns the string value of `key`.
-static std::string sfoGet(const std::vector<uint8_t>& d, const char* key) {
-    if (d.size() < 20 || rd32(d, 0) != 0x46535000u) return std::string();
-    uint32_t keyTab = rd32(d, 8), dataTab = rd32(d, 12), count = rd32(d, 16);
-    size_t klen = strlen(key);
-    for (uint32_t i = 0; i < count && i < 512; i++) {
-        size_t e = 20 + (size_t)i * 16;
-        if (e + 16 > d.size()) break;
-        uint16_t keyOff = rd16(d, e), fmt = rd16(d, e + 2);
-        uint32_t len = rd32(d, e + 4), dataOff = rd32(d, e + 12);
-        size_t kp = (size_t)keyTab + keyOff;
-        if (kp + klen + 1 > d.size()) continue;
-        if (memcmp(&d[kp], key, klen) != 0 || d[kp + klen] != 0) continue;
-        if (fmt == 0x0404) return std::string();
-        size_t dp = (size_t)dataTab + dataOff;
-        if (dp + len > d.size()) return std::string();
-        std::string s((const char*)&d[dp], len);
-        while (!s.empty() && s.back() == '\0') s.pop_back();
-        return s;
+// ---- folders ----
+static bool listFolder(const std::string& path, std::vector<std::string>& names, int& err) {
+    DIR* d = opendir(path.c_str());
+    if (!d) { err = errno; return false; }
+    struct dirent* e;
+    while ((e = readdir(d)) != nullptr) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        names.push_back(e->d_name);
     }
-    return std::string();
-}
-
-static bool validTitleId(const char* s) {
-    if (!s || strlen(s) != 9) return false;
-    for (int i = 0; i < 4; i++) if (!isupper((unsigned char)s[i])) return false;
-    for (int i = 4; i < 9; i++) if (!isdigit((unsigned char)s[i])) return false;
+    closedir(d);
+    std::sort(names.begin(), names.end());
     return true;
 }
 
-static bool looksLikeGame(const std::string& id) {
-    static const char* pre[] = { "CUSA", "PLAS", "PCAS", "PCJS", "PLJS", "PLJM", "PCKS", "PLKS", "PCJM" };
-    for (const char* p : pre) if (id.compare(0, 4, p) == 0) return true;
-    return false;
+static bool endsWithPkg(const std::string& s) {
+    if (s.size() < 5) return false;
+    std::string e = s.substr(s.size() - 4);
+    for (auto& c : e) c = (char)tolower((unsigned char)c);
+    return e == ".pkg";
 }
 
-static void addOrUpdate(std::vector<AppEntry>& v, const std::string& id, const std::string& name, const std::string& meta) {
-    for (auto& a : v) {
-        if (a.id == id) {
-            if (a.name.empty() && !name.empty()) a.name = name;
-            if (a.metaDir.empty() && !meta.empty()) a.metaDir = meta;
-            return;
-        }
+// Number and size of the .pkg files in a folder; `files` names what is there.
+static bool packagesIn(const std::string& dir, int& count, unsigned long long& bytes, std::string& files) {
+    std::vector<std::string> names;
+    int err = 0;
+    if (!listFolder(dir, names, err)) { files = errText(err); return false; }
+    int shown = 0;
+    for (const auto& n : names) {
+        if (endsWithPkg(n)) { count++; bytes += fileSize(dir + "/" + n); }
+        if (shown++ < 6) files += (files.empty() ? "" : " ") + n;
     }
-    AppEntry e;
-    e.id = id;
-    e.name = name;
-    e.metaDir = meta;
-    v.push_back(std::move(e));
+    if (names.empty()) files = "empty";
+    return true;
 }
 
-#ifdef NGL_USE_SQLITE
-static int readAppDb(std::vector<AppEntry>& out) {
-    sqlite3* db = nullptr;
-    int rc = sqlite3_open_v2("file:/system_data/priv/mms/app.db?immutable=1", &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nullptr);
-    if (rc != SQLITE_OK) {
-        if (db) sqlite3_close(db);
-        printf("[NGL] app.db not readable (%d)\n", rc);
-        return 0;
-    }
-    std::vector<std::string> tables;
-    sqlite3_stmt* st = nullptr;
-    if (sqlite3_prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'tbl_appbrowse_%'", -1, &st, nullptr) == SQLITE_OK) {
-        while (sqlite3_step(st) == SQLITE_ROW) {
-            const unsigned char* t = sqlite3_column_text(st, 0);
-            if (t) tables.push_back((const char*)t);
-        }
-    }
-    sqlite3_finalize(st);
-    int count = 0;
-    for (const auto& t : tables) {
-        bool hasMeta = true;
-        std::string q = "SELECT titleId, titleName, metaDataPath FROM \"" + t + "\"";
-        st = nullptr;
-        if (sqlite3_prepare_v2(db, q.c_str(), -1, &st, nullptr) != SQLITE_OK) {
-            sqlite3_finalize(st);
-            st = nullptr;
-            hasMeta = false;
-            q = "SELECT titleId, titleName FROM \"" + t + "\"";
-            if (sqlite3_prepare_v2(db, q.c_str(), -1, &st, nullptr) != SQLITE_OK) { sqlite3_finalize(st); continue; }
-        }
-        while (sqlite3_step(st) == SQLITE_ROW) {
-            const char* id = (const char*)sqlite3_column_text(st, 0);
-            const char* nm = (const char*)sqlite3_column_text(st, 1);
-            const char* mp = hasMeta ? (const char*)sqlite3_column_text(st, 2) : nullptr;
-            if (!validTitleId(id)) continue;
-            std::string meta = (mp && mp[0] == '/') ? std::string(mp) : std::string();
-            addOrUpdate(out, id, nm ? std::string(nm) : std::string(), meta);
-            count++;
-        }
-        sqlite3_finalize(st);
-        if (count > 0) break; // the first user table is enough
-    }
-    sqlite3_close(db);
-    return count;
-}
-#endif
-
-static bool nameLess(const AppEntry& a, const AppEntry& b) {
-    const std::string& x = a.name.empty() ? a.id : a.name;
-    const std::string& y = b.name.empty() ? b.id : b.name;
-    size_t n = x.size() < y.size() ? x.size() : y.size();
-    for (size_t i = 0; i < n; i++) {
-        int cx = tolower((unsigned char)x[i]), cy = tolower((unsigned char)y[i]);
-        if (cx != cy) return cx < cy;
-    }
-    return x.size() < y.size();
+// Folders that can hold a title's param.sfo and pictures, best first.
+static std::vector<std::string> infoFolders(const std::string& id) {
+    std::vector<std::string> v = {
+        "/user/appmeta/" + id,
+        "/user/appmeta/external/" + id,
+        "/system_data/priv/appmeta/" + id,
+        "/system_data/priv/appmeta/external/" + id,
+        "/mnt/ext0/user/appmeta/" + id,
+        "/mnt/ext1/user/appmeta/" + id,
+    };
+    for (const char* p : PLACES) v.push_back(std::string(p) + "/" + id + "/sce_sys");
+    return v;
 }
 
-void scanLibrary(Library& lib, ProgressFn fn) {
-    std::vector<AppEntry> all;
-    lib.source.clear();
-#ifdef NGL_USE_SQLITE
-    int dbCount = readAppDb(all);
-    if (dbCount > 0) lib.source = "app.db (" + std::to_string(dbCount) + ")";
-#endif
-    int dirCount = 0;
-    DIR* d = opendir("/user/app");
-    if (d) {
-        struct dirent* e;
-        while ((e = readdir(d)) != nullptr) {
-            if (!validTitleId(e->d_name)) continue;
-            addOrUpdate(all, e->d_name, std::string(), std::string());
-            dirCount++;
+// Fills name, category, version and pictures. Returns what was read, for the log.
+static std::string readInfo(AppEntry& a) {
+    std::string note = "no param.sfo found";
+    for (const auto& d : infoFolders(a.id)) {
+        if (a.metaDir.empty() && fileExists(d + "/param.sfo")) {
+            std::vector<uint8_t> sfo;
+            if (!readSmallFile(d + "/param.sfo", sfo, 1 << 20)) note = d + "/param.sfo can't be read";
+            else if (!titles::isSfo(sfo)) note = d + "/param.sfo is damaged";
+            else {
+                a.metaDir = d;
+                a.name = titles::sfoText(sfo, "TITLE");
+                a.category = titles::sfoText(sfo, "CATEGORY");
+                a.version = titles::sfoText(sfo, "APP_VER");
+                note = d + "/param.sfo";
+            }
         }
-        closedir(d);
-    }
-    if (dirCount > 0) lib.source += (lib.source.empty() ? "" : " + ") + std::string("/user/app (") + std::to_string(dirCount) + ")";
-    if (lib.source.empty()) lib.source = "nothing readable";
-
-    all.erase(std::remove_if(all.begin(), all.end(), [](const AppEntry& a) { return a.id == OWN_TITLE_ID; }), all.end());
-
-    int total = (int)all.size();
-    for (int i = 0; i < total; i++) {
-        AppEntry& a = all[i];
-        if (a.metaDir.empty()) a.metaDir = "/user/appmeta/" + a.id;
-        std::vector<uint8_t> sfo;
-        if (readSmallFile(a.metaDir + "/param.sfo", sfo, 1 << 20)) {
-            if (a.name.empty()) a.name = sfoGet(sfo, "TITLE");
-            a.category = sfoGet(sfo, "CATEGORY");
+        if (a.iconPath.empty() && fileExists(d + "/icon0.png")) a.iconPath = d + "/icon0.png";
+        if (a.bgPath.empty()) {
+            if (fileExists(d + "/pic1.png")) a.bgPath = d + "/pic1.png";
+            else if (fileExists(d + "/pic0.png")) a.bgPath = d + "/pic0.png";
         }
-        if (a.name.empty()) a.name = a.id;
-        gfx::loadImage((a.metaDir + "/icon0.png").c_str(), a.icon, 256);
-        if (fileExists(a.metaDir + "/pic1.png")) a.bgPath = a.metaDir + "/pic1.png";
-        else if (fileExists(a.metaDir + "/pic0.png")) a.bgPath = a.metaDir + "/pic0.png";
-        if (fn) fn(i + 1, total);
     }
+    if (a.name.empty()) a.name = a.id;
+    return note;
+}
 
-    std::sort(all.begin(), all.end(), nameLess);
+static std::string lowerName(const AppEntry& a) {
+    std::string s = a.name;
+    for (auto& c : s) c = (char)tolower((unsigned char)c);
+    return s;
+}
+
+static void finish(Library& lib, std::vector<AppEntry>& all) {
+    std::sort(all.begin(), all.end(), [](const AppEntry& a, const AppEntry& b) {
+        std::string x = lowerName(a), y = lowerName(b);
+        return x != y ? x < y : a.id < b.id;
+    });
     lib.games.clear();
     lib.media.clear();
+    lib.totalBytes = 0;
     for (auto& a : all) {
-        if (looksLikeGame(a.id)) lib.games.push_back(std::move(a));
+        lib.totalBytes += a.sizeBytes;
+        a.tab = titles::defaultTab(a.id, a.category);
+        a.game = a.tab == titles::TAB_GAMES;
+        if (a.game) lib.games.push_back(std::move(a));
         else lib.media.push_back(std::move(a));
     }
+}
+
+// Returns "" on success, otherwise why the report could not be written.
+static std::string writeDetectLog() {
+    mkdir("/data/AS5", 0777);   // normally exists already
+    FILE* f = fopen(DETECT_LOG, "wb");
+    if (!f) { int err = errno; return "could not write " + std::string(DETECT_LOG) + ": " + errText(err); }
+    bool ok = fwrite(s_log.data(), 1, s_log.size(), f) == s_log.size();
+    ok = (fclose(f) == 0) && ok;
+    return ok ? std::string() : "could not finish writing " + std::string(DETECT_LOG);
+}
+
+// One title: its folders in PLACES (a title can have one on two drives).
+struct Found {
+    std::vector<std::string> dirs;
+};
+
+void scanLibrary(Library& lib, ProgressFn fn) {
+    s_log.clear();
+    s_summary.clear();
+    char ts[40] = "time unknown";
+    time_t now = time(nullptr);
+    struct tm tmv;
+    if (gmtime_r(&now, &tmv)) strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S UTC", &tmv);
+    dlog(std::string("AS5 detection report, scan started ") + ts);
+    dlog(std::string("AS5 ") + AS5_VERSION_STRING + " (APP_VER " + AS5_APP_VER + "), commit " + AS5_BUILD_COMMIT);
+    summary("GoldHEN", sandbox::note());
+
+    lib = Library();
+    std::map<std::string, Found> found;
+    for (const char* place : PLACES) {
+        const bool internal = place == PLACES[0];
+        std::vector<std::string> names;
+        int err = 0;
+        if (!listFolder(place, names, err)) {
+            if (internal) lib.source = std::string(place) + " can't be read: " + errText(err);
+            summary(place, (internal ? "can't be read: " : "not in use: ") + errText(err));
+            continue;
+        }
+        if (internal) lib.readable = true;
+        int n = 0;
+        for (const auto& name : names) {
+            if (!titles::validId(name)) {
+                dlog("  " + std::string(place) + "/" + name + ": not listed: " + titles::skipReason(name, true, 0));
+                continue;
+            }
+            found[name].dirs.push_back(std::string(place) + "/" + name);
+            n++;
+        }
+        summary(place, std::to_string(n) + " title folders");
+        if (n > 0) lib.source += (lib.source.empty() ? "" : ", ") + std::string(place) + " (" + std::to_string(n) + ")";
+    }
+    if (lib.source.empty()) lib.source = "/user/app (no title folders)";
+
+    std::vector<AppEntry> keep;
+    const int total = (int)found.size();
+    int done = 0, perTab[titles::TAB_COUNT] = { 0 };
+    for (const auto& kv : found) {
+        AppEntry a;
+        a.id = kv.first;
+        int packages = 0;
+        bool allRead = true;
+        std::string where;
+        for (const auto& dir : kv.second.dirs) {
+            std::string files;
+            if (!packagesIn(dir, packages, a.sizeBytes, files)) allRead = false;
+            where += (where.empty() ? "" : "; ") + dir + " [" + files + "]";
+        }
+        std::string info = readInfo(a);
+        std::string category = a.category.empty() ? std::string("unknown") : a.category;
+        std::string why = titles::skipReason(a.id, allRead, packages);
+        if (!why.empty()) {
+            lib.hidden++;
+            dlog("  " + a.id + ": not listed: " + why + "; " + where + "; category " + category + "; " + info);
+        } else {
+            for (const char* p : PATCH_PLACES) a.sizeBytes += fileSize(std::string(p) + "/" + a.id + "/patch.pkg");
+            if (!a.iconPath.empty()) gfx::loadImage(a.iconPath.c_str(), a.icon, 256);
+            a.installedVerified = true;
+            int tab = titles::defaultTab(a.id, a.category);
+            perTab[tab]++;
+            dlog("  " + a.id + ": listed, default tab " + titles::TAB_NAMES[tab] + "; " + where + "; category " + category +
+                 ", APP_VER " + (a.version.empty() ? std::string("unknown") : a.version) + ", icon " + (a.icon.ok() ? "yes" : "no") + "; " + info);
+            keep.push_back(std::move(a));
+        }
+        if (fn) fn(++done, total);
+    }
+    summary("Result", std::to_string(perTab[titles::TAB_GAMES]) + " games, " + std::to_string(perTab[titles::TAB_MEDIA]) + " media, " +
+                      std::to_string(perTab[titles::TAB_HOMEBREW]) + " homebrew, " + std::to_string(lib.hidden) + " not listed");
+    dlog("Saved list: " + s_cacheNote);
+    finish(lib, keep);
+    std::string werr = writeDetectLog();
+    if (!werr.empty()) summary("Report file", werr);
+    lib.report = s_summary;
+}
+
+// ---- cache: one line per title, fields separated by TAB ----
+// The cache only gives a fast first paint: app.cpp always runs a full scan
+// right after showing it and replaces the list.
+static std::string clean(const std::string& s) {
+    std::string r;
+    for (char c : s) if (c != '\t' && c != '\n' && c != '\r') r += c;
+    return r;
+}
+
+bool saveLibraryCache(const Library& lib) {
+    std::string o = "as5-library\t" + std::to_string(CACHE_VERSION) + "\t" + clean(lib.source) + "\t" + std::to_string(lib.hidden) + "\n";
+    const std::vector<AppEntry>* lists[2] = { &lib.games, &lib.media };
+    for (auto* L : lists) {
+        for (const auto& a : *L) {
+            o += a.id + "\t" + clean(a.name) + "\t" + clean(a.category) + "\t" + clean(a.version) + "\t" +
+                 clean(a.metaDir) + "\t" + clean(a.iconPath) + "\t" + clean(a.bgPath) + "\t" + std::to_string(a.sizeBytes) + "\n";
+        }
+    }
+    std::string tmp = std::string(CACHE_PATH) + ".tmp";
+    FILE* f = fopen(tmp.c_str(), "wb");
+    if (!f) return false;
+    bool ok = fwrite(o.data(), 1, o.size(), f) == o.size();
+    ok = (fclose(f) == 0) && ok;
+    // rename replaces the old file in one step, so a failure leaves it intact
+    if (ok) ok = rename(tmp.c_str(), CACHE_PATH) == 0;
+    if (!ok) unlink(tmp.c_str());
+    return ok;
+}
+
+static std::vector<std::string> split(const std::string& s, char by) {
+    std::vector<std::string> out;
+    std::string cur;
+    for (char c : s) {
+        if (c == by) { out.push_back(cur); cur.clear(); }
+        else cur += c;
+    }
+    out.push_back(cur);
+    return out;
+}
+
+bool loadLibraryCache(Library& lib, ProgressFn fn) {
+    std::vector<uint8_t> data;
+    if (!readSmallFile(CACHE_PATH, data, 4 << 20)) { s_cacheNote = "none at start-up"; return false; }
+    std::vector<std::string> lines = split(std::string(data.begin(), data.end()), '\n');
+    std::vector<std::string> head = split(lines[0], '\t');
+    if (head.size() < 4 || head[0] != "as5-library" || atoi(head[1].c_str()) != CACHE_VERSION) {
+        s_cacheNote = "from another AS5 version, not used";
+        return false;
+    }
+    std::vector<AppEntry> all;
+    const int total = (int)lines.size() - 1;
+    for (int i = 1; i <= total; i++) {
+        std::vector<std::string> f = split(lines[(size_t)i], '\t');
+        if (f.size() < 8 || !titles::validId(f[0])) continue;
+        AppEntry a;
+        a.id = f[0]; a.name = f[1]; a.category = f[2]; a.version = f[3];
+        a.metaDir = f[4]; a.iconPath = f[5]; a.bgPath = f[6];
+        a.sizeBytes = strtoull(f[7].c_str(), nullptr, 10);
+        if (!a.iconPath.empty()) gfx::loadImage(a.iconPath.c_str(), a.icon, 256);
+        all.push_back(std::move(a));
+        if (fn) fn(i, total);
+    }
+    s_cacheNote = "shown at start-up with " + std::to_string(all.size()) + " titles, then replaced by this scan";
+    if (all.empty()) return false;
+    lib.source = head[2] + " (saved list)";
+    lib.hidden = atoi(head[3].c_str());
+    lib.fromCache = true;
+    finish(lib, all);
+    return true;
 }
