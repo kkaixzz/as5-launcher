@@ -15,7 +15,7 @@ bool outside();              // true once /user/app can be listed
 const std::string& note();   // what happened, for the detection report
 
 // Path of a file inside AS5's own package, e.g. "assets/fonts/Bold.ttf".
-// "/app0" stops working after leave(), so ask each time instead of keeping it.
+// The app0 folder stops working after leave(), so ask each time instead of keeping it.
 std::string appFile(const std::string& relative);
 
 } // namespace sandbox
