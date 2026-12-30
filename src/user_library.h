@@ -1,18 +1,16 @@
 #pragma once
 // AS5 "My games" service: the signed-in account's own game library
-// (library_core.h) and installation checks against the existing game scan.
+// (library_core.h) and installation checks against the installed-title scan.
 // Main thread only.
 //
 // Each AS5 account has its own file, /data/AS5/library/<account id>.lib. A guest
 // session gets a library in memory that is never saved. A damaged file that has
 // no usable backup is never overwritten.
 //
-// Installation status is worked out here and never stored. The only
-// verification source is AS5's existing game scan (app.db and the title-ID
-// folders, see apps.cpp). A game is Installed only when a finished scan (not
-// the cached list from the last start) lists its title ID, and only after a
-// check has run for it. When the scan found no titles at all, the source is
-// treated as unavailable: Installation Unverified, never Not Installed.
+// Installation status is worked out here and never stored. A game is Installed
+// only when a finished scan (not the saved list from the last start) found its
+// title ID, and only after a check has run for it. When the scan could not look,
+// the result is Installation Unverified, never Not Installed.
 // Every check is appended to /data/AS5/detect.log.
 #include <string>
 #include "library_core.h"

@@ -8,6 +8,7 @@
 #include "gfx.h"
 #include "font.h"
 #include "apps.h"
+#include "titles.h"
 #include "store.h"
 #include "focus.h"
 
@@ -28,9 +29,9 @@ struct App {
     Store store;
 
     Library lib;                       // owned by the main thread
-    std::vector<AppEntry*> games, media, all;
+    std::vector<AppEntry*> tabs[titles::TAB_COUNT], all;   // point into lib, A to Z
     bool libReady = false;
-    unsigned libGen = 0;
+    unsigned libGen = 0;               // changes with the list and with every moved title
     std::atomic<bool> scanning{false};
     std::atomic<int> scanDone{0}, scanTotal{0};
 
@@ -74,6 +75,11 @@ void rescanLibrary();
 std::string libraryNotice(bool& busy);   // why there is no games list yet; busy = still trying
 std::string clockString();
 long long totalPlaytime(const Profile& p);
+
+// tabs: the user's choices, saved in /data/AS5/tabs.cfg
+void moveTitle(const std::string& id, int tab);
+size_t movedTitles();
+void resetTabs();
 
 // background art
 std::string bgKeyFor(const AppEntry* e);
@@ -120,6 +126,7 @@ void editorUpdate();
 void editorDraw();
 
 void titleInfo(AppEntry* e);   // details dialog for a title
+void moveDialog(AppEntry* e);  // choose the tab of a title
 void powerMenu();              // standby / restart / log out
 
 } // namespace as5

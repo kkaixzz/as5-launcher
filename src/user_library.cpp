@@ -1,5 +1,5 @@
 // AS5 "My games" service: per-account library files and installation checks
-// against the existing game scan. See user_library.h.
+// against the installed-title scan. See user_library.h.
 #include "user_library.h"
 #include "app.h"
 #include <stdio.h>
@@ -105,18 +105,10 @@ bool save(std::string& error) {
 
 Check check(const std::string& titleId) {
     Check c;
-    bool fresh = scanFresh();
-    // Only the scanner's verified game list can authorize a game launch.
-    // A matching media app or other registered title is not a verified game.
-    bool usable = fresh && !A.games.empty();
-    AppEntry* e = nullptr;
-    if (fresh) {
-        for (AppEntry* game : A.games) {
-            if (game && game->id == titleId) { e = game; break; }
-        }
-    }
-    bool checked = s_checked.find(titleId) != s_checked.end();
-    c.status = lib::decideStatus(checked, usable, e != nullptr);
+    const bool fresh = scanFresh();
+    AppEntry* e = fresh ? findTitle(titleId) : nullptr;   // in any tab: the user may have moved it
+    const bool usable = fresh && (A.lib.readable || e);
+    c.status = lib::decideStatus(s_checked.find(titleId) != s_checked.end(), usable, e != nullptr);
     c.source = A.lib.source.empty() ? std::string("AS5 game scan") : "AS5 game scan (" + A.lib.source + ")";
     if (c.status == lib::ST_INSTALLED && e) c.consoleVersion = e->version;
     switch (c.status) {
@@ -127,11 +119,11 @@ Check check(const std::string& titleId) {
         c.why = "Found by the " + c.source + ".";
         break;
     case lib::ST_NOT_INSTALLED:
-        c.why = "The " + c.source + " listed " + std::to_string(A.games.size()) + " games, and this title ID was not among them.";
+        c.why = "The " + c.source + " found " + std::to_string(A.all.size()) + " titles, and this title ID was not among them.";
         break;
     default:
-        c.why = !fresh ? std::string("The game scan has not finished yet (only the saved list from the last start is loaded).")
-                       : "The " + c.source + " found no titles at all, so AS5 can't tell whether this game is installed. Details: /data/AS5/detect.log.";
+        c.why = !fresh ? std::string("The game scan has not finished, or GoldHEN did not answer. Settings > Storage shows which.")
+                       : "The " + c.source + " could not look everywhere, so AS5 can't tell whether this game is installed. Details: /data/AS5/detect.log.";
         break;
     }
     return c;
@@ -170,7 +162,7 @@ void onFrame() {
     if (s_seenAny && s_seenGen == A.libGen) return;
     s_seenAny = true;
     s_seenGen = A.libGen;
-    if (scanFresh()) verifyAll("game scan finished");
+    if (scanFresh() && !L.games.empty()) verifyAll("game list changed");
 }
 
 AppEntry* installedEntry(const std::string& titleId) {

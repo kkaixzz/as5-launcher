@@ -185,12 +185,6 @@ bool Library::merge(const Game& g) {
     take(e->genres, g.genres);
     take(e->coverFile, g.coverFile);
     take(e->backgroundFile, g.backgroundFile);
-    if (g.rawgId) {
-        e->rawgId = g.rawgId;
-        take(e->rawgName, g.rawgName);
-        take(e->rawgCover, g.rawgCover);
-        take(e->rawgBackground, g.rawgBackground);
-    }
     if (g.edited) e->edited = g.edited;
     return true;
 }
@@ -267,10 +261,6 @@ std::string Library::serialize() const {
         put(o, "genres", g.genres);
         put(o, "cover_file", g.coverFile);
         put(o, "background_file", g.backgroundFile);
-        if (g.rawgId) putN(o, "rawg_id", g.rawgId);
-        put(o, "rawg_name", g.rawgName);
-        put(o, "rawg_cover", g.rawgCover);
-        put(o, "rawg_background", g.rawgBackground);
         putN(o, "added", g.added);
         putN(o, "edited", g.edited);
         for (const auto& kv : g.extra) put(o, kv.first.c_str(), kv.second);
@@ -329,10 +319,11 @@ bool Library::parse(const std::string& text, std::string& error) {
             else if (k == "genres") g.genres = cleanText(v, 200);
             else if (k == "cover_file") g.coverFile = safeRel(v);
             else if (k == "background_file") g.backgroundFile = safeRel(v);
-            else if (k == "rawg_id") g.rawgId = toLL(trim(v));
-            else if (k == "rawg_name") g.rawgName = cleanText(v, 128);
-            else if (k == "rawg_cover") g.rawgCover = safeRel(v);
-            else if (k == "rawg_background") g.rawgBackground = safeRel(v);
+            // Up to 2.2.6 a game could have downloaded pictures. They are still on
+            // the console, so a game without a picture of its own keeps them.
+            else if (k == "rawg_cover") { if (g.coverFile.empty()) g.coverFile = safeRel(v); }
+            else if (k == "rawg_background") { if (g.backgroundFile.empty()) g.backgroundFile = safeRel(v); }
+            else if (k == "rawg_id" || k == "rawg_name") {}
             else if (k == "added") g.added = toLL(trim(v));
             else if (k == "edited") g.edited = toLL(trim(v));
             else if (g.extra.size() < 64 && k.size() <= 64) g.extra.push_back(std::make_pair(k, v));

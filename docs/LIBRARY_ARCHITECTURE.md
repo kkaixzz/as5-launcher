@@ -1,20 +1,19 @@
-# AS5 library architecture — foundation v1
+# AS5 library database
 
-AS5 owns a normalized SQLite database at `/data/AS5/library/as5-library.db`. The PS4 `app.db` remains a read-only discovery source; it is never AS5's writable application database.
+AS5 keeps its own SQLite database at `/data/AS5/library/as5-library.db`. It never
+opens the console's `app.db`.
 
-## Data flow
-1. Discovery reads available title metadata from supported read-only sources.
-2. The scanner merges sightings by title ID and classifies games and applications.
-3. An authoritative scan is written to AS5's database in one transaction.
-4. The UI continues using the in-memory scan result in this first step. Database-backed UI reads can follow after parity tests.
-5. Console artwork paths and AS5-owned cached artwork paths are stored separately.
+1. The scan reads the installed-title folders (see `INSTALLED_GAMES.md`).
+2. A finished scan is written to the database in one transaction. A scan that
+   could not read `/user/app` and found nothing is not written.
+3. The screens use the scan result in memory, not the database.
 
 ## Tables
+
 - `schema_info`: schema version.
-- `scan_runs`: time, source summary, counts and total size for each scan.
-- `installed_titles`: normalized identity, title metadata, source paths, size, classification and verification state.
-- `artwork_cache`: reserved AS5-owned icon/background cache paths, separate from console paths.
+- `scan_runs`: time, source summary, counts and total size of each scan.
+- `installed_titles`: title ID, details, source paths, size and default type.
+- `artwork_cache`, `imported_titles`: reserved, not used.
 
-The snapshot upserts all current entries and deletes stale entries only after all writes succeed. A failed write rolls back, preserving the previous snapshot. Scans with no usable installation source are rejected before persistence. Account-specific `.lib` files remain separate for user-curated collections.
-
-A valid `games.json` is the only authority on what is installed. See `GAME_LIBRARY_IMPORT.md`.
+Old entries are deleted only after all writes succeed. The per-account `.lib`
+files of My games and the tab choices in `/data/AS5/tabs.cfg` are separate.

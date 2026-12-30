@@ -3,8 +3,6 @@
 #include "app.h"
 #include "user_library.h"
 #include "library_db.h"
-#include "game_import.h"
-#include "installed_list.h"
 #include "sandbox.h"
 #include "ui.h"
 #include "audio.h"
@@ -195,32 +193,24 @@ static void scanThread(bool useCache) {
     }
     std::unique_ptr<Library> lib(new Library());
     scanLibrary(*lib, onScanProgress);
-    // An unavailable scan is not evidence that the installed library is empty.
-    // Keep the last-known cache/list visible until a discovery source answers.
-    const bool scanHasNoUsableInstallSource =
-        lib->source.find("no readable title source") == 0 ||
-        lib->source.find("app.db only; installation paths unavailable") == 0;
-    if (lib->games.empty() && lib->media.empty() && scanHasNoUsableInstallSource) {
-        printf("[AS5] library scan is non-authoritative; preserving last-known list: %s\n", lib->source.c_str());
+    // A scan that could not look is not evidence that nothing is installed:
+    // keep the last list until the console's folders can be read again.
+    if (!lib->readable && lib->games.empty() && lib->media.empty()) {
+        printf("[AS5] library scan could not read the console: %s\n", lib->source.c_str());
         A.scanning = false;
         return;
     }
     std::string dbError;
-    if (!librarydb::saveScanSnapshot(*lib, dbError))
-        printf("[AS5] library database save failed: %s\\n", dbError.c_str());
-    else
-        printf("[AS5] library database snapshot saved (%d games, %d apps).\\n",
-               (int)lib->games.size(), (int)lib->media.size());
+    if (!librarydb::saveScanSnapshot(*lib, dbError)) printf("[AS5] library database save failed: %s\n", dbError.c_str());
     saveLibraryCache(*lib);
-    printf("[AS5] library: %d games, %d apps, %d hidden, source=%s\n", (int)lib->games.size(),
+    printf("[AS5] library: %d games, %d other, %d skipped, source=%s\n", (int)lib->games.size(),
            (int)lib->media.size(), lib->hidden, lib->source.c_str());
     post(std::move(lib));
     A.scanning = false;
 }
 
-// The scan opens app.db through SQLite and walks several folders. Run it on a
-// kernel thread with a 512 KiB stack: a std::thread only gets the PS4 default
-// of 64 KiB, which SQLite's parser and VM can exceed.
+// Run the scan on a kernel thread with a 512 KiB stack: a std::thread only gets
+// the PS4 default of 64 KiB, which AS5's own SQLite database can exceed.
 static void* scanEntry(void* arg) {
     scanThread(arg != nullptr);
     return nullptr;
@@ -252,66 +242,69 @@ void rescanLibrary() {
     if (!startScan(false)) A.scanning = false;
 }
 
-// ---- installed-games list written by Torbinal (docs/GAME_LIBRARY_IMPORT.md) ----
-// Only used when AS5 can't read the console's own folders (src/sandbox.h).
-static const char* SYNC_LOG = "/data/AS5/games-sync.log";
-// Must be longer than the autorun script keeps trying (TRIES x PAUSE, 20 s).
-static const int WATCH_SECONDS = 45;
-static std::atomic<unsigned long long> s_wantList{0};   // stamp of a changed games.json, 0 = none
-static std::atomic<bool> s_watching{false};
-static installed::ScriptResult s_script = installed::SCRIPT_FAILED;
-
-static void syncLog(const std::string& line, const char* mode = "a") {
-    printf("[AS5] games list: %s\n", line.c_str());
-    FILE* f = fopen(SYNC_LOG, mode);
-    if (!f) return;
-    fprintf(f, "%s\n", line.c_str());
-    fclose(f);
-}
-
-// Runs first in run(), so the script is in place as early as possible: Torbinal
-// looks for it about a second after AS5 starts.
-static void setupAutorun() {
-    mkdir("/data/AS5", 0777);
-    std::string note;
-    s_script = installed::installScript(sandbox::appFile("assets/autorun/NGLN00001.lua"), "/data/torbinal", note);
-    syncLog("autorun script: " + note, "w");
-}
-
-// Torbinal rewrites games.json shortly after AS5 starts. Looks at it once a
-// second for WATCH_SECONDS; the main loop starts the rescan.
-static void watchGamesJson() {
-    std::string last;
-    for (int i = 0; i < WATCH_SECONDS; i++) {
-        sceKernelUsleep(900000);
-        std::string first, second, note;
-        bool ok = installed::readFile(GAME_JSON_PATH, first, note);
-        sceKernelUsleep(100000);
-        if (ok && installed::readFile(GAME_JSON_PATH, second, note)) {
-            installed::List list;
-            if (installed::poll(first, second, gameJsonStamp(), list, note) == installed::POLL_NEW) s_wantList = list.stamp;
-        }
-        if (note != last) { syncLog(note); last = note; }
-    }
-    s_watching = false;
-}
-
-static void reloadChangedList() {
-    unsigned long long want = s_wantList;
-    if (want == 0 || A.scanning) return;
-    if (!s_wantList.compare_exchange_strong(want, 0)) return;
-    if (want != gameJsonStamp()) rescanLibrary();   // else the running scan already used it
-}
-
 std::string libraryNotice(bool& busy) {
-    busy = A.scanning || (s_watching && s_script != installed::SCRIPT_NO_TORBINAL);
+    busy = A.scanning;
     if (A.scanning && A.scanTotal > 0) return "Reading your games " + std::to_string((int)A.scanDone) + " / " + std::to_string((int)A.scanTotal);
     if (busy) return "Reading your games...";
     if (sandbox::outside())
         return "No installed games or apps were found. Settings > Storage shows what AS5 looked at.";
-    if (s_script == installed::SCRIPT_INSTALLED || s_script == installed::SCRIPT_UPDATED)
-        return "Setup is almost done. Close AS5 and open it again to load your games.";
-    return "AS5 can't see your games yet. Make sure GoldHEN is running, then close AS5 and open it again.";
+    return "AS5 can't see your games because GoldHEN did not answer. Make sure GoldHEN is running, then close AS5 and open it again.";
+}
+
+// ------------------------------------------------------------------ tabs
+// Kept outside of the account and settings files, so neither an update nor an
+// account change touches it.
+static const char* TABS_FILE = "/data/AS5/tabs.cfg";
+static titles::Choices s_choices;
+
+static bool byName(const AppEntry* a, const AppEntry* b) {
+    std::string x = a->name, y = b->name;
+    for (auto& c : x) c = (char)tolower((unsigned char)c);
+    for (auto& c : y) c = (char)tolower((unsigned char)c);
+    return x != y ? x < y : a->id < b->id;
+}
+
+static void fillTabs() {
+    A.all.clear();
+    for (auto& t : A.tabs) t.clear();
+    std::vector<AppEntry>* lists[2] = { &A.lib.games, &A.lib.media };
+    for (auto* list : lists) {
+        for (auto& e : *list) {
+            e.tab = s_choices.get(e.id, titles::defaultTab(e.id, e.category));
+            A.tabs[e.tab].push_back(&e);
+            A.all.push_back(&e);
+        }
+    }
+    for (auto& t : A.tabs) std::sort(t.begin(), t.end(), byName);
+    std::sort(A.all.begin(), A.all.end(), byName);
+    A.libGen++;
+}
+
+static bool keepChoices(const titles::Choices& before) {
+    std::string err;
+    if (s_choices.save(TABS_FILE, err)) { fillTabs(); return true; }
+    s_choices = before;
+    audio::play(audio::SFX_ERROR);
+    dialogOpen("Couldn't save the tabs", err, { "OK" }, nullptr);
+    return false;
+}
+
+void moveTitle(const std::string& id, int tab) {
+    titles::Choices before = s_choices;
+    s_choices.set(id, tab);
+    if (!keepChoices(before)) return;
+    AppEntry* e = findTitle(id);
+    if (!e) return;
+    audio::play(audio::SFX_SUCCESS);
+    showToast(e->name + " is now in " + titles::TAB_NAMES[e->tab]);
+}
+
+size_t movedTitles() { return s_choices.size(); }
+
+void resetTabs() {
+    titles::Choices before = s_choices;
+    s_choices.clear();
+    keepChoices(before);
 }
 
 static void adoptLibrary() {
@@ -321,31 +314,9 @@ static void adoptLibrary() {
         lib = std::move(s_libPending);
     }
     if (!lib) return;
-    // If the fresh scan couldn't read any discovery source, do not replace a
-    // populated last-known-good cache with an empty result. The cache remains
-    // visibly marked as cached, so users can retry from Settings > Storage.
-    if (!lib->fromCache && lib->games.empty() && lib->media.empty() &&
-        (lib->source.find("no readable title source") == 0 ||
-         lib->source.find("app.db only; installation paths unavailable") == 0) &&
-        A.lib.fromCache && (!A.lib.games.empty() || !A.lib.media.empty())) {
-        A.lib.report.push_back(std::make_pair(std::string("Cache safety"),
-            std::string("Fresh scan had no readable source; previous cached results were preserved. Retry the scan from Settings > Storage.")));
-        printf("[AS5] fresh scan unavailable; keeping %d cached titles\n",
-               (int)(A.lib.games.size() + A.lib.media.size()));
-        return;
-    }
     A.lib = std::move(*lib);
-    A.games.clear(); A.media.clear(); A.all.clear();
-    for (auto& e : A.lib.games) { A.games.push_back(&e); A.all.push_back(&e); }
-    for (auto& e : A.lib.media) { A.media.push_back(&e); A.all.push_back(&e); }
-    std::sort(A.all.begin(), A.all.end(), [](const AppEntry* a, const AppEntry* b) {
-        std::string x = a->name, y = b->name;
-        for (auto& c : x) c = (char)tolower((unsigned char)c);
-        for (auto& c : y) c = (char)tolower((unsigned char)c);
-        return x < y;
-    });
+    fillTabs();
     A.libReady = true;
-    A.libGen++;
 }
 
 AppEntry* findTitle(const std::string& id) {
@@ -427,16 +398,18 @@ static bool s_bgHasRequest = false, s_bgReady = false, s_fading = false;
 static float s_fade = 0.0f;
 static double s_bgAskAt = 0.0;
 
+// The art stays bright behind the title row and sinks into near black under the
+// title, the Play button and the cards.
 static void buildShade() {
     s_shade.resize((size_t)W * H);
     for (int y = 0; y < H; y++) {
         float fy = (float)y / H;
-        float bottom = 1.0f - 0.62f * ui::smooth(0.42f, 1.0f, fy);
-        float top = 1.0f - 0.45f * (1.0f - ui::smooth(0.0f, 0.22f, fy));
+        float down = 0.80f - 0.64f * ui::smooth(0.18f, 1.0f, fy);
+        float top = 1.0f - 0.30f * (1.0f - ui::smooth(0.0f, 0.16f, fy));
         for (int x = 0; x < W; x++) {
             float fx = (float)x / W;
-            float left = 0.32f + 0.68f * ui::smooth(0.05f, 0.80f, fx);
-            s_shade[(size_t)y * W + x] = (uint8_t)(left * bottom * top * 0.92f * 255.0f);
+            float left = 0.70f + 0.30f * ui::smooth(0.0f, 0.62f, fx);
+            s_shade[(size_t)y * W + x] = (uint8_t)(left * down * top * 255.0f);
         }
     }
 }
@@ -496,7 +469,7 @@ static void bgWorker() {
             Image img;
             if (gfx::loadImage(key.c_str(), img, 0)) { makeArtBg(img, buf.data()); done = true; }
         }
-        if (!done) makeStyleBg(1, 0x2F8CFF, buf.data());
+        if (!done) makeStyleBg(2, 0x2F8CFF, buf.data());
         std::lock_guard<std::mutex> lk(s_bgMx);
         s_bgResult.swap(buf);
         s_bgResultKey = key;
@@ -507,7 +480,7 @@ static void bgWorker() {
 std::string bgKeyFor(const AppEntry* e) {
     int style = A.signedIn ? P().background : 1;
     if (style == 0 && e && !e->bgPath.empty()) return e->bgPath;
-    if (style == 0) style = 1;
+    if (style == 0) style = 2;   // a title without art of its own
     char b[48];
     snprintf(b, sizeof(b), "style:%d:%06X", style, (unsigned)(ui::accent() & 0xFFFFFFu));
     return b;
@@ -634,7 +607,7 @@ static void drawToast() {
 int run() {
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("[AS5] AS5 %s (PKG APP_VER %s)\n", AS5_VERSION_STRING, AS5_APP_VER);
-    setupAutorun();
+    mkdir("/data/AS5", 0777);
     A.back.assign((size_t)W * H, 0xFF000000u);
     A.cv.px = A.back.data(); A.cv.w = W; A.cv.h = H;
     if (!gfx::videoInit(W, H)) {
@@ -658,11 +631,10 @@ int run() {
     printf("[AS5] console folders: %s\n", sandbox::note().c_str());
 
     A.store.load();
+    s_choices.load(TABS_FILE);
     std::string libraryDbInitError;
     if (!librarydb::initialize(libraryDbInitError))
-        printf("[AS5] library database initialization failed: %s\\n", libraryDbInitError.c_str());
-    else
-        printf("[AS5] library database ready: %s\\n", librarydb::databasePath());
+        printf("[AS5] library database initialization failed: %s\n", libraryDbInitError.c_str());
     ui::buildAssets();
     buildShade();
     s_bgA.assign((size_t)W * H, 0xFF000000u);
@@ -679,26 +651,13 @@ int run() {
     }
     audio::start();
 
-    // Start the real library pipeline at launch. The cache is adopted first
-    // when available, then scanLibrary() refreshes it from the imported app.db
-    // and any other readable title sources. Without this, Home remains on its
-    // "Reading your games..." skeleton forever because libReady never becomes true.
+    // The cached list comes first for a fast start, then the scan replaces it.
     if (!A.scanning.exchange(true)) {
         A.scanDone = 0;
         A.scanTotal = 0;
         if (!startScan(true)) {
             A.scanning = false;
             printf("[AS5] startup library scan could not be started; use Settings > Storage to retry\n");
-        }
-    }
-
-    // The direct scan needs no second list; only wait for Torbinal without it.
-    if (!sandbox::outside()) {
-        s_watching = true;
-        try {
-            std::thread(watchGamesJson).detach();
-        } catch (...) {
-            s_watching = false;
         }
     }
 
@@ -721,7 +680,6 @@ int run() {
         A.lastWall = wall;
 
         adoptLibrary();
-        reloadChangedList();
         mylib::onFrame();
         input::poll(t);
 

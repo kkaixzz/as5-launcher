@@ -1,20 +1,27 @@
 # How AS5 finds installed games and apps
 
 1. At start AS5 asks GoldHEN to open the console's folders (`src/sandbox.cpp`).
+   Without GoldHEN there is no list; AS5 says so on the home screen.
 2. It lists the title folders in `/user/app` and, for extended storage,
-   `/mnt/ext0/user/app`. A title without a folder there is not installed.
+   `/mnt/ext0/user/app` and `/mnt/ext1/user/app`.
 3. Name, category and version come from the title's `param.sfo`, pictures from its
-   `icon0.png`, `pic1.png` or `pic0.png`. `app.db` only fills gaps.
-4. Games go to the Games tab, everything else (homebrew, media apps) to Media.
+   `icon0.png`, `pic1.png` or `pic0.png`.
+4. `src/titles.cpp` picks the default tab: retail games go to Games, media and
+   system apps to Media, everything else to Homebrew.
 
-Torbinal and `games.json` are only used when step 1 fails.
+## Why GTA V was missing
 
-## Check on the console (not done yet)
+Once a game has an update, the console's `param.sfo` for it says `CATEGORY gp`
+(patch). Up to 2.2.6 AS5 hid every `gp` title. A title folder with its package is
+now listed whatever the category says.
 
-Start GoldHEN, then AS5. `/data/AS5/detect.log` should have:
+## If a title is still missing
 
-- `JSON game-library import: not needed, /user/app is read directly (opened through GoldHEN)`
-- `/user/app: N title-ID folders`
+`/data/AS5/detect.log` has one line for every folder that was not listed, with
+the reason, the place, the category and the `param.sfo` that was read.
 
-`GoldHEN did not answer` means GoldHEN is not running or too old for this call.
-`/data/AS5/crash.log` exists only after a crash.
+## Tabs
+
+Square on a title opens the tab chooser. Choices are kept in
+`/data/AS5/tabs.cfg`, apart from the account and settings files, so restarts,
+updates and account changes leave them alone.

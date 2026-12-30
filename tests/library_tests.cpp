@@ -1,9 +1,8 @@
-// Host-side self-checks for the AS5 user library core and the JSON reader.
+// Host-side self-checks for the AS5 user library core.
 // Built and run by ci/build.sh on the CI machine (not on the console):
-//   c++ -std=gnu++17 -Isrc tests/library_tests.cpp src/library_core.cpp src/json_mini.cpp
+//   c++ -std=gnu++17 -Isrc tests/library_tests.cpp src/library_core.cpp
 // Exits non-zero when any check fails, which fails the CI build.
 #include "library_core.h"
-#include "json_mini.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -112,9 +111,6 @@ static void testRoundTrip() {
     g.releaseDate = "2017-02-28";
     g.genres = "Action, RPG";
     g.coverFile = "artwork/cover.png";
-    g.rawgId = 3498;
-    g.rawgName = "RAWG name";
-    g.rawgCover = "artwork/rawg/3498_cover.jpg";
     g.extra.push_back(std::make_pair(std::string("future_field"), std::string("kept")));
     CHECK(a.add(g, err) == lib::Library::ADDED);
     CHECK(a.add(makeGame("PPSA00002", "Second", "1.00"), err) == lib::Library::ADDED);
@@ -128,7 +124,7 @@ static void testRoundTrip() {
         CHECK(r->name == g.name && r->version == "01.09" && r->region == lib::REGION_EUR);
         CHECK(r->description == g.description);
         CHECK(r->releaseDate == g.releaseDate && r->genres == g.genres);
-        CHECK(r->coverFile == g.coverFile && r->rawgId == 3498 && r->rawgCover == g.rawgCover);
+        CHECK(r->coverFile == g.coverFile);
         CHECK(r->added == 1700000000);
         CHECK(r->extra.size() == 1 && r->extra[0].first == "future_field" && r->extra[0].second == "kept");
     }
@@ -138,6 +134,19 @@ static void testRoundTrip() {
     lib::Library c;
     CHECK(c.parse(damaged, err) && c.games.size() == 1 && c.dropped == 1 && c.games[0].coverFile.empty());
     CHECK(!c.parse("just some text", err));
+}
+
+// A library written by 2.2.6 or older: pictures stay, the link itself goes.
+static void testOldLibrary() {
+    std::string err;
+    std::string old = "as5-library-format=1\n"
+                      "[game]\ntitle_id=CUSA00001\nname=One\nversion=1.00\nrawg_id=3498\nrawg_name=One\nrawg_cover=artwork/rawg/3498_cover.jpg\nrawg_background=artwork/rawg/3498_bg.jpg\n"
+                      "[game]\ntitle_id=CUSA00002\nname=Two\nversion=1.00\ncover_file=artwork/mine.png\nrawg_cover=artwork/rawg/1_cover.jpg\n";
+    lib::Library l;
+    CHECK(l.parse(old, err) && l.games.size() == 2);
+    CHECK(l.games[0].coverFile == "artwork/rawg/3498_cover.jpg" && l.games[0].backgroundFile == "artwork/rawg/3498_bg.jpg");
+    CHECK(l.games[1].coverFile == "artwork/mine.png");
+    CHECK(l.games[0].extra.empty() && l.serialize().find("rawg_") == std::string::npos);
 }
 
 static void testFilesAndAccounts(const std::string& dir) {
@@ -188,29 +197,6 @@ static void testStatus() {
     CHECK(strcmp(lib::statusName(lib::ST_UNVERIFIED), "Installation Unverified") == 0);
 }
 
-static void testJson() {
-    json::Value v;
-    std::string err;
-    const char* sample = "{\"count\": 2, \"results\": [ {\"id\": 3498, \"name\": \"Grand \\u00c9 \\\"Five\\\"\", \"released\": \"2013-09-17\","
-                         " \"background_image\": null, \"genres\": [{\"name\": \"Action\"}], \"rating\": 4.47 } ], \"next\": null }";
-    CHECK(json::parse(sample, v, err));
-    CHECK(v.num("count") == 2.0);
-    const json::Value* res = v.get("results");
-    CHECK(res && res->type == json::Value::ARR && res->arr.size() == 1);
-    if (res && !res->arr.empty()) {
-        const json::Value& g = res->arr[0];
-        CHECK(g.num("id") == 3498.0);
-        CHECK(g.str("name") == "Grand \xC3\x89 \"Five\"");
-        CHECK(g.str("background_image").empty());
-        CHECK(g.get("genres") && g.get("genres")->arr.size() == 1);
-    }
-    CHECK(!json::parse("{\"a\": [1, 2", v, err));
-    CHECK(!json::parse("{\"a\": 1} trailing", v, err));
-    std::string deep(200, '[');
-    CHECK(!json::parse(deep, v, err));
-    CHECK(json::parse("{\"e\": \"\\ud83d\\ude00\"}", v, err) && v.str("e") == "\xF0\x9F\x98\x80");
-}
-
 int main() {
     char tmpl[] = "/tmp/as5libtestXXXXXX";
     char* dir = mkdtemp(tmpl);
@@ -220,9 +206,9 @@ int main() {
     testOtherValidators();
     testDuplicates();
     testRoundTrip();
+    testOldLibrary();
     testFilesAndAccounts(dir);
     testStatus();
-    testJson();
     printf("library self-checks: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

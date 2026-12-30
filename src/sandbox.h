@@ -8,7 +8,8 @@
 namespace sandbox {
 
 // Asks GoldHEN for access. Call once, from the main thread, before anything
-// reads the console's folders. False when it did not work; AS5 then runs as before.
+// reads the console's folders. False when it did not work: AS5 still runs, but
+// can't list installed titles and says so.
 bool leave();
 
 bool outside();              // true once /user/app can be listed

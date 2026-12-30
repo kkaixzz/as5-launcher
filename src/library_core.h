@@ -35,10 +35,6 @@ struct Game {
     std::string description, developer, publisher, releaseDate, genres;
     std::string coverFile;        // custom cover, relative to /data/AS5 (artwork/<name>)
     std::string backgroundFile;   // custom background, relative to /data/AS5
-    long long rawgId = 0;         // 0 = not linked to RAWG
-    std::string rawgName;
-    std::string rawgCover;        // RAWG artwork in the local cache, relative to /data/AS5
-    std::string rawgBackground;
     long long added = 0, edited = 0;   // unix time
     std::vector<std::pair<std::string, std::string>> extra;   // keys from newer builds
 };

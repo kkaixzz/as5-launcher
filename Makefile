@@ -7,7 +7,7 @@ TITLE      := AS5
 #   - the in-app version label and the updater (-DAS5_VERSION_STRING, see src/version.h)
 #   - param.sfo APP_VER and VERSION: MAJOR.MINOR.PATCH -> MM.mp, e.g. 2.1.2 -> 02.12
 #   - the GitHub release title written by CI (make -s print-AS5_VERSION)
-AS5_VERSION := 2.2.6-dev
+AS5_VERSION := 2.2.7-dev
 VERSION    := $(shell echo '$(AS5_VERSION)' | sed -nE 's/^v?([0-9]+)\.([0-9])\.([0-9])([-+].*)?$$/\1 \2\3/p' | awk '{ printf "%02d.%s", $$1, $$2 }')
 ifeq ($(VERSION),)
 $(error AS5_VERSION '$(AS5_VERSION)' must be MAJOR.MINOR.PATCH with a one-digit minor and patch, e.g. 2.1.2-dev)
@@ -49,7 +49,7 @@ CXXFLAGS := $(CFLAGS) -isystem $(TOOLCHAIN)/include/c++/v1 -std=gnu++17 -D_DEFAU
 SQLITE_FLAGS := -DSQLITE_ENABLE_DESERIALIZE -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_WAL -DSQLITE_MAX_MMAP_SIZE=0 -DSQLITE_OMIT_SHARED_CACHE -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_OMIT_DEPRECATED -DSQLITE_TEMP_STORE=3 -w
 LDFLAGS  := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr -L$(TOOLCHAIN)/lib $(LIBS) $(TOOLCHAIN)/lib/crt1.o
 
-PKGFILES = eboot.bin sce_sys/param.sfo sce_sys/icon0.png $(wildcard sce_sys/pic1.png) $(wildcard sce_sys/about/right.sprx) $(wildcard sce_module/*.prx) $(wildcard assets/fonts/*) $(wildcard assets/audio/*/*.wav) $(wildcard assets/autorun/*.lua)
+PKGFILES = eboot.bin sce_sys/param.sfo sce_sys/icon0.png $(wildcard sce_sys/pic1.png) $(wildcard sce_sys/about/right.sprx) $(wildcard sce_module/*.prx) $(wildcard assets/fonts/*) $(wildcard assets/audio/*/*.wav)
 
 .PHONY: all clean clean-build force-sfo check-paths
 
@@ -110,5 +110,3 @@ clean-build:
 
 clean: clean-build
 	rm -f sce_sys/param.sfo
-
-# Build trigger: ensure the latest source changes receive a fresh CI package.

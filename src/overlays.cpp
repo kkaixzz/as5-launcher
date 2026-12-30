@@ -1,5 +1,5 @@
-// AS5 overlays: confirmation dialogs, the on-screen keyboard, title details
-// and the power menu.
+// AS5 overlays: confirmation dialogs, the on-screen keyboard, title details,
+// the tab chooser and the power menu.
 #include "app.h"
 #include "ui.h"
 #include "audio.h"
@@ -61,7 +61,16 @@ void dialogDraw() {
     D.anim = ui::approach(D.anim, 1.0f, 14.0f, A.dt);
     int a = (int)(255 * D.anim);
     ui::dim(a * 150 / 255);
-    float w = 1000;
+    // Every button fits its label, and the panel fits the buttons.
+    const float bh = 76, gap = 28;
+    std::vector<float> bws;
+    float total = (D.buttons.size() - 1) * gap;
+    for (const auto& b : D.buttons) {
+        float bw = std::min(420.0f, std::max(240.0f, A.bold.width(30, b) + 72));
+        bws.push_back(bw);
+        total += bw;
+    }
+    float w = std::min((float)W - 80, std::max(1000.0f, total + 128));
     std::vector<std::string> lines = ui::wrap(A.reg, 30, D.msg, w - 128);
     if (D.msg.empty()) lines.clear();
     float h = 120 + 72 + lines.size() * 42.0f + 150;
@@ -72,14 +81,12 @@ void dialogDraw() {
     ty += 84;
     for (const auto& l : lines) { ui::text(A.reg, 30, x + 64, ty, l, ui::SUBTLE, a); ty += 42; }
     D.focus.begin();
-    float bw = 260, bh = 76, gap = 28;
-    float total = D.buttons.size() * bw + (D.buttons.size() - 1) * gap;
     float bx = x + w - 64 - total, by = y + h - 64 - bh;
     for (size_t i = 0; i < D.buttons.size(); i++) {
         int id = 100 + (int)i;
-        D.focus.add(id, 1, bx, by, bw, bh);
-        ui::button(bx, by, bw, bh, ui::fit(A.bold, 30, D.buttons[i], bw - 30), D.focus.is(id), false, a);
-        bx += bw + gap;
+        D.focus.add(id, 1, bx, by, bws[i], bh);
+        ui::button(bx, by, bws[i], bh, ui::fit(A.bold, 30, D.buttons[i], bws[i] - 30), D.focus.is(id), false, a);
+        bx += bws[i] + gap;
     }
     D.focus.end();
 }
@@ -93,7 +100,6 @@ static struct {
     std::string title, text;
     size_t maxLen = 16;
     bool shift = false;
-    bool masked = false;
     std::function<void(bool, const std::string&)> done;
     Focus focus;
     float anim = 0.0f;
@@ -106,18 +112,11 @@ void oskOpen(const std::string& title, const std::string& initial, size_t maxLen
     K.text = initial;
     K.maxLen = maxLen;
     K.shift = initial.empty();
-    K.masked = false;
     K.done = done;
     K.anim = 0.0f;
     K.focus = Focus();
     K.focus.set(100);
     audio::play(audio::SFX_MENU_OPEN);
-}
-
-void oskOpenMasked(const std::string& title, size_t maxLen,
-                   std::function<void(bool, const std::string&)> done) {
-    oskOpen(title, std::string(), maxLen, done);
-    K.masked = true;
 }
 
 bool oskIsOpen() { return K.open; }
@@ -127,12 +126,8 @@ static void oskFinish(bool ok) {
     std::function<void(bool, const std::string&)> cb = K.done;
     K.done = nullptr;
     std::string t = K.text;
-    K.text.assign(K.text.size(), '\0');
     K.text.clear();
-    K.masked = false;
     if (cb) cb(ok, t);
-    t.assign(t.size(), '\0');
-    t.clear();
 }
 
 static void oskBackspace() {
@@ -186,9 +181,8 @@ void oskDraw() {
     ui::text(A.bold, 40, x + 64, y + 44, K.title, ui::WHITE, a);
     float fy = y + 120;
     gfx::fillRoundRect(A.cv, x + 64, fy, gw, 84, 20, ui::WHITE, a * 30 / 255);
-    std::string shown = K.masked ? std::string(K.text.size(), '*') : K.text;
-    ui::text(A.reg, 40, x + 92, fy + 16, shown, ui::WHITE, a);
-    float cxp = x + 92 + A.reg.width(40, shown) + 4;
+    ui::text(A.reg, 40, x + 92, fy + 16, K.text, ui::WHITE, a);
+    float cxp = x + 92 + A.reg.width(40, K.text) + 4;
     if (((int)(A.now * 2.0)) % 2 == 0) gfx::fillRect(A.cv, (int)cxp, (int)fy + 20, 3, 46, ui::accent(), a);
     char cnt[32];
     snprintf(cnt, sizeof(cnt), "%d / %d", (int)K.text.size(), (int)K.maxLen);
@@ -230,7 +224,16 @@ void oskDraw() {
     ui::hint(x + 760, y + h - 74, input::backName(), "Cancel", a);
 }
 
-// ------------------------------------------------------------------ title details
+// ------------------------------------------------------------------ titles
+void moveDialog(AppEntry* e) {
+    if (!e) return;
+    std::string id = e->id;
+    std::vector<std::string> b(titles::TAB_NAMES, titles::TAB_NAMES + titles::TAB_COUNT);
+    dialogOpen("Move " + e->name, std::string("Now in ") + titles::TAB_NAMES[e->tab] +
+               ". Choose the tab it should be in. AS5 remembers this after a restart and after updates.",
+               b, [id](int i) { if (i >= 0) moveTitle(id, i); }, e->tab);
+}
+
 void titleInfo(AppEntry* e) {
     if (!e) return;
     Profile& p = P();
@@ -240,18 +243,19 @@ void titleInfo(AppEntry* e) {
     bool inRecent = std::find(p.recent.begin(), p.recent.end(), e->id) != p.recent.end();
     std::string msg = "Title ID: " + e->id;
     if (!e->version.empty()) msg += "    Version: " + e->version;
-    msg += "\nType: " + std::string(e->game ? "Game" : "App") + (e->category.empty() ? "" : " (" + e->category + ")");
+    msg += std::string("\nTab: ") + titles::TAB_NAMES[e->tab] + (e->category.empty() ? "" : "    Category: " + e->category);
     if (e->sizeBytes > 0) msg += "\nInstalled size: " + ui::bytes(e->sizeBytes);
     msg += "\nPlaytime on AS5: " + ui::duration(st.seconds) + " (approximate)";
     msg += "\nLaunches: " + std::to_string(st.launches) + "    Last played: " + ui::ago(st.last);
-    std::vector<std::string> b = { "Play" };
+    std::vector<std::string> b = { e->tab == titles::TAB_GAMES ? "Play" : "Open", "Move to tab" };
     if (inRecent) b.push_back("Remove from recent");
     b.push_back("Close");
     std::string id = e->id;
-    dialogOpen(e->name.empty() ? e->id : e->name, msg, b, [id, inRecent](int i) {
+    dialogOpen(e->name, msg, b, [id, inRecent](int i) {
         AppEntry* t = findTitle(id);
         if (i == 0 && t) launchTitle(t);
-        else if (i == 1 && inRecent) {
+        else if (i == 1 && t) moveDialog(t);
+        else if (i == 2 && inRecent) {
             Profile& q = P();
             q.recent.erase(std::remove(q.recent.begin(), q.recent.end(), id), q.recent.end());
             savePrefs();

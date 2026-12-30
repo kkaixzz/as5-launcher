@@ -1,28 +1,27 @@
 // AS5 Settings: System, Accounts, Appearance, Display, Sound, Controllers,
-// Storage, Network, Notifications, About. Profile settings are saved per
+// Storage, Notifications, Updates, About. Profile settings are saved per
 // profile; system settings (boot, sign-in, safe area) are shared.
 #include "app.h"
 #include "ui.h"
 #include "audio.h"
 #include "input.h"
 #include "platform.h"
+#include "sandbox.h"
 #include "updater.h"
 #include "version.h"
-#include "rawg.h"
-#include "games_ui.h" // shared RAWG settings and masked-keyboard declarations only
-#include "ftpbridge.h"
 #include <stdio.h>
 #include <string.h>
 #include <algorithm>
 
 namespace as5 {
 
+// Home and the Control Center open sections by number (5 Controllers, 6 Storage).
 enum { CAT_SYSTEM, CAT_ACCOUNTS, CAT_APPEARANCE, CAT_DISPLAY, CAT_SOUND, CAT_CONTROLLERS,
-       CAT_STORAGE, CAT_NETWORK, CAT_NOTIFICATIONS, CAT_UPDATES, CAT_ABOUT, CAT_COUNT };
+       CAT_STORAGE, CAT_NOTIFICATIONS, CAT_UPDATES, CAT_ABOUT, CAT_COUNT };
 static const char* CAT_NAMES[CAT_COUNT] = { "System", "Accounts", "Appearance", "Display", "Sound",
-                                            "Controllers", "Storage", "Network", "Notifications", "Updates", "About AS5" };
+                                            "Controllers", "Storage", "Notifications", "Updates", "About AS5" };
 static const int CAT_ICONS[CAT_COUNT] = { ui::IC_SYSTEM, ui::IC_USER, ui::IC_PALETTE, ui::IC_DISPLAY, ui::IC_SPEAKER,
-                                          ui::IC_PAD, ui::IC_STORAGE, ui::IC_NETWORK, ui::IC_BELL, ui::IC_DOWNLOAD, ui::IC_INFO };
+                                          ui::IC_PAD, ui::IC_STORAGE, ui::IC_BELL, ui::IC_DOWNLOAD, ui::IC_INFO };
 enum { ID_CAT = 100, ID_ROW = 200 };
 
 static Focus s_focus;
@@ -30,11 +29,8 @@ static int s_cat = 0;
 static float s_scroll = 0.0f;
 static bool s_buttonTest = false;
 static double s_backHeld = 0.0;
-static int s_choiceTrack = 0, s_safe = 0, s_signIn = 0;
+static int s_safe = 0, s_signIn = 0;
 static bool s_bootAnim = true, s_bootSound = true;
-static std::string s_rawgMessage = "Not tested yet";
-static bool s_ftpExportActive = false;
-static std::string s_ftpExportMessage = "Not run yet";
 
 void settingsEnter(int category) {
     s_cat = (category >= 0 && category < CAT_COUNT) ? category : 0;
@@ -70,63 +66,32 @@ static ui::Row infoRow(const std::string& label, const std::string& value, const
     ui::Row r; r.kind = ui::ROW_INFO; r.label = label; r.value = value; r.note = note; return r;
 }
 
-void rawgSettingsRows(std::vector<ui::Row>& rows) {
-    rawg::Result result;
-    if (rawg::takeResult(rawg::TEST, result)) {
-        s_rawgMessage = result.ok ? "Connection successful. RAWG accepted the saved key."
-                                 : result.error;
-        if (result.ok) audio::play(audio::SFX_SUCCESS);
-        else audio::play(audio::SFX_ERROR);
+// The installed-game scan: GoldHEN's answer, the last result, a rescan and the tabs.
+static void scanRows(std::vector<ui::Row>& rows) {
+    std::string status = sandbox::outside() ? "GoldHEN connected" : "GoldHEN did not answer";
+    if (A.scanning) {
+        status = "Scanning...";
+        if (A.scanTotal > 0) status = "Scanning " + std::to_string((int)A.scanDone) + " / " + std::to_string((int)A.scanTotal);
     }
-
-    rows.push_back(infoRow("RAWG API key", rawg::keyStatus(),
-        "Stored as plain text in /data/AS5/rawg/api.key. Anyone who can read console files can read it. AS5 masks it on screen and never logs it."));
-    rows.push_back(actionRow("Set / update RAWG API key", [] {
-        oskOpenMasked("RAWG API key", 64, [](bool ok, const std::string& key) {
-            if (!ok) return;
-            std::string err;
-            if (rawg::saveKey(key, err)) {
-                s_rawgMessage = "Key saved. Test the connection before searching.";
-                audio::play(audio::SFX_SUCCESS);
-                showToast("RAWG key saved");
-            } else {
-                audio::play(audio::SFX_ERROR);
-                dialogOpen("RAWG key", err, { "OK" }, nullptr);
-            }
-        });
-    }, "", "The key is hidden while you type. Do not share it or commit it to GitHub. Local file storage is not secure against console file access."));
-
-    if (rawg::hasKey()) {
-        rows.push_back(actionRow("Remove RAWG API key", [] {
-            dialogOpen("Remove RAWG key?", "This deletes the locally stored API key. Your manually added games and artwork are not affected.",
-                       { "Cancel", "Remove" }, [](int i) {
-                if (i != 1) return;
-                std::string err;
-                if (rawg::removeKey(err)) {
-                    s_rawgMessage = "API key removed.";
-                    showToast("RAWG key removed");
-                } else {
-                    dialogOpen("RAWG key", err, { "OK" }, nullptr);
-                }
-            });
-        }));
+    std::string note = "Console folders: " + sandbox::note() + ".";
+    if (A.libReady) {
+        note += " " + std::to_string(A.all.size()) + " titles, looked in " + A.lib.source + ".";
+        if (A.lib.hidden > 0) note += " " + std::to_string(A.lib.hidden) + " folders were not listed; /data/AS5/detect.log says why.";
+    } else if (!sandbox::outside()) {
+        note += " Make sure GoldHEN is running, then close AS5 and open it again.";
     }
-
-    rows.push_back(actionRow("Test RAWG connection", [] {
-        std::string err;
-        if (!rawg::startTest(err)) {
-            s_rawgMessage = err;
-            dialogOpen("RAWG connection", err, { "OK" }, nullptr);
-            return;
-        }
-        s_rawgMessage = "Testing connection...";
-        showToast("Testing RAWG connection");
-    }, "", "Sends one small request. The key is never shown in the result or logs."));
-    rows.push_back(infoRow("RAWG connection", s_rawgMessage));
-    rows.push_back(actionRow("Clear RAWG response cache", [] {
-        int n = rawg::clearCache();
-        showToast("Cleared " + std::to_string(n) + " cached RAWG responses");
-    }, "", "Removes cached search and details responses. Downloaded artwork is kept."));
+    rows.push_back(infoRow("Installed-game scan", status, note));
+    rows.push_back(actionRow("Rebuild game list", [] {
+        if (A.scanning) { showToast("The scan is already running"); return; }
+        rescanLibrary();
+        showToast("Looking for installed games and apps...");
+    }, "", "Reads the installed titles again. AS5 also does this every time it starts."));
+    rows.push_back(actionRow("Reset tabs", [] {
+        if (movedTitles() == 0) { showToast("No title was moved"); return; }
+        dialogOpen("Reset tabs?", "Every title goes back to the tab AS5 would choose.", { "Cancel", "Reset" }, [](int i) {
+            if (i == 1) resetTabs();
+        }, 0);
+    }, std::to_string(movedTitles()) + " moved", "Press Square on a title in Home to put it in Games, Media or Homebrew."));
 }
 
 static std::vector<ui::Row> buildRows() {
@@ -215,6 +180,8 @@ static std::vector<ui::Row> buildRows() {
         rows.push_back(infoRow("Controller", "", input::controllerInfo() + ". Battery level is not exposed to homebrew."));
         break;
     case CAT_STORAGE: {
+        rows.push_back(infoRow("Installed titles", A.lib.totalBytes ? ui::bytes(A.lib.totalBytes) : std::string("Size unknown"), "Size of the packages AS5 found."));
+        scanRows(rows);
         rows.push_back(infoRow("AS5 data", ui::bytes(A.store.dataBytes()), "Accounts and settings stored in /data/AS5."));
         char au[64];
         snprintf(au, sizeof(au), "%d of %d files", audio::loadedCount(), audio::totalCount());
@@ -231,40 +198,8 @@ static std::vector<ui::Row> buildRows() {
             notify(msg, false);
         }, "", "Reads /data/AS5/import/profiles.cfg (for example a file you exported before)."));
         rows.push_back(actionRow("Reload backgrounds and avatars", [] { ui::reloadCustomAvatars(); resetBackgrounds(); showToast("Reloaded"); }));
-        rows.push_back(infoRow("PS4 FTP host", ftpbridge::host(), "Local GoldHEN FTP address. AS5 connects on port 2121."));
-        rows.push_back(actionRow("Set PS4 FTP host", [] {
-            oskOpen("PS4 FTP host", ftpbridge::host(), 100, [](bool ok, const std::string& value) {
-                if (!ok) return;
-                std::string error;
-                if (ftpbridge::saveHost(value, error)) {
-                    audio::play(audio::SFX_SUCCESS);
-                    showToast("PS4 FTP host saved");
-                } else {
-                    audio::play(audio::SFX_ERROR);
-                    notify(error, false);
-                }
-            });
-        }, "", "Enter the PS4's local IP address. Keep FTP on your local network."));
-        rows.push_back(actionRow("Scan installed games via FTP", [] {
-            if (s_ftpExportActive) { showToast("Installed-game scan is already running"); return; }
-            std::string error;
-            if (!ftpbridge::startExportUserAppsJson(error)) {
-                audio::play(audio::SFX_ERROR);
-                notify(error, false);
-                return;
-            }
-            s_ftpExportActive = true;
-            s_ftpExportMessage = "Connecting to GoldHEN FTP and listing /user/app...";
-            showToast("Scanning installed title folders...");
-        }, "", "Read-only listing of /user/app. Saves only an ID list inside AS5, then refreshes the library."));
-        rows.push_back(infoRow("Installed-game scan", s_ftpExportMessage));
-        rows.push_back(actionRow("Test app.db compatibility", [] { notify(testAppDatabase(), false); }, "", "Read-only check of accessible app.db locations. Does not scan or import games."));
         break;
     }
-    case CAT_NETWORK:
-        rows.push_back(infoRow("AS5 network use", "Updates and RAWG", "Network features are optional."));
-        rawgSettingsRows(rows);
-        break;
     case CAT_NOTIFICATIONS:
         rows.push_back(toggleRow("Notifications", &p.notifications, prefChanged));
         rows.push_back(toggleRow("Notification sounds", &p.notifSound, prefChanged));
@@ -294,7 +229,7 @@ static std::vector<ui::Row> buildRows() {
         rows.push_back(actionRow("Check for updates", [] {
             if (!updater::checkAsync()) showToast("An update task is already running");
             else showToast("Checking GitHub Releases...");
-        }, "", "Checks the AS5 development release on GitHub."));
+        }, "", "Checks the AS5 development release on GitHub. This is the only time AS5 uses the network."));
         if (u.state == updater::AVAILABLE) {
             rows.push_back(actionRow("Download update", [] {
                 if (!updater::downloadAsync()) showToast("Check for updates first");
@@ -321,7 +256,8 @@ static std::vector<ui::Row> buildRows() {
         rows.push_back(infoRow("Title ID", "NGLN00001"));
         rows.push_back(infoRow("Data format", fmt, A.store.writable ? "" : A.store.lastError));
         rows.push_back(infoRow("Console user", A.sysUser.empty() ? std::string("Unknown") : A.sysUser));
-        rows.push_back(infoRow("Credits", "made by abr@ham", "Sounds and music: original, made for AS5 (tools/gen_audio.py). Font: Poppins (SIL Open Font License). Image loading: stb (public domain)."));
+        rows.push_back(infoRow("Credits", "made by abr@ham", "Sounds and music: original, made for AS5. Home layout after Orbita by kiabi-design. "
+                               "Console folders: GoldHEN Plugin SDK (MIT). Font: Poppins (SIL Open Font License). Image loading: stb (public domain)."));
         rows.push_back(infoRow("Native and system parts", "", platform::nativeNote()));
         rows.push_back(infoRow("Trademarks", "", "AS5 is an independent fan project. It is not affiliated with or endorsed by any console maker."));
         break;
@@ -366,22 +302,6 @@ static void buttonTest(bool in) {
 }
 
 void settingsFrame(bool in) {
-    if (s_ftpExportActive) {
-        bool ok = false;
-        std::string detail;
-        if (ftpbridge::takeExportResult(ok, detail)) {
-            s_ftpExportActive = false;
-            s_ftpExportMessage = detail;
-            if (ok) {
-                audio::play(audio::SFX_SUCCESS);
-                showToast("Installed titles imported; refreshing library");
-                rescanLibrary();
-            } else {
-                audio::play(audio::SFX_ERROR);
-                notify(detail, false);
-            }
-        }
-    }
     std::vector<ui::Row> rows = buildRows();
     bool inRows = s_focus.group() == 2;
     if (in && !s_buttonTest) {
@@ -397,7 +317,10 @@ void settingsFrame(bool in) {
             if (input::pressed(input::L1) || input::pressed(input::R1)) {
                 int d = input::pressed(input::R1) ? 1 : -1;
                 s_cat = (s_cat + d + CAT_COUNT) % CAT_COUNT;
+                s_scroll = 0.0f;
+                s_focus.forget(2);
                 s_focus.set(ID_CAT + s_cat);
+                rows = buildRows();
                 audio::play(audio::SFX_TAB);
             }
             if (input::pressed(input::CONFIRM) && s_focus.group() == 1) { audio::play(audio::SFX_SELECT); s_focus.set(ID_ROW); }

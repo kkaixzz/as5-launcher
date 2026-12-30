@@ -5,27 +5,21 @@ cd "$(dirname "$0")/.."
 
 echo "::group::Install build packages"
 sudo apt-get update -y
-sudo apt-get install -y --no-install-recommends clang lld llvm make curl jq unzip file python3-pil python3-numpy fonts-dejavu-core lua5.4
+sudo apt-get install -y --no-install-recommends clang lld llvm make curl jq unzip file python3-pil python3-numpy fonts-dejavu-core
 clang --version
 ld.lld --version
 echo "::endgroup::"
 
-echo "::group::Host self-checks for the user game library and RAWG layer (tests/)"
-# Builds the console-independent library code (validators, duplicate handling,
-# per-account files, save/load round trip, JSON reader) and the RAWG layer
-# (URLs, key checks, response parsing; no network, no real key) for this PC and
-# runs both. Any failed check stops the build before the PKG is made.
+echo "::group::Host self-checks (tests/)"
+# Builds the console-independent code for this PC and runs its checks: the My
+# games library files, and the rules for installed titles and their tabs. Any
+# failed check stops the build before the PKG is made.
 mkdir -p build/hosttest
 clang++ -std=gnu++17 -O1 -Wall -Wextra -Isrc -o build/hosttest/library_tests \
-  tests/library_tests.cpp src/library_core.cpp src/json_mini.cpp
-clang++ -std=gnu++17 -O1 -Wall -Wextra -Isrc -o build/hosttest/rawg_tests \
-  tests/rawg_tests.cpp src/rawg_core.cpp src/json_mini.cpp
-clang++ -std=gnu++17 -O1 -Wall -Wextra -Isrc -o build/hosttest/installed_list_tests \
-  tests/installed_list_tests.cpp src/installed_list.cpp src/json_mini.cpp
-(cd build/hosttest && ./library_tests && ./rawg_tests)
-# The Torbinal autorun script against a fake console, then AS5's reader on its output.
-lua5.4 tests/autorun_tests.lua assets/autorun/NGLN00001.lua build/hosttest/autorun_games.json
-build/hosttest/installed_list_tests build/hosttest/autorun_games.json assets/autorun/NGLN00001.lua
+  tests/library_tests.cpp src/library_core.cpp
+clang++ -std=gnu++17 -O1 -Wall -Wextra -Isrc -o build/hosttest/titles_tests \
+  tests/titles_tests.cpp src/titles.cpp
+(cd build/hosttest && ./library_tests && ./titles_tests)
 echo "::endgroup::"
 
 echo "::group::Download OpenOrbis PS4 Toolchain (latest release)"
@@ -73,8 +67,10 @@ curl -fsSL --retry 3 "$FONTBASE/Poppins-Regular.ttf" -o assets/fonts/Regular.ttf
 curl -fsSL --retry 3 "$FONTBASE/Poppins-SemiBold.ttf" -o assets/fonts/Bold.ttf || cp /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf assets/fonts/Bold.ttf
 curl -fsSL --retry 3 "$FONTBASE/OFL.txt" -o assets/fonts/OFL.txt || true
 python3 ci/make_assets.py
-# AS5 sounds: committed WAVs are used as they are; any missing file is regenerated
+# AS5 sounds: committed WAVs are used as they are; any missing file is regenerated.
+# The move, click, back, tab and window sounds are then made by gen_ui_sounds.py.
 python3 tools/gen_audio.py --check || python3 tools/gen_audio.py
+python3 tools/gen_ui_sounds.py
 ls -la assets/audio/*/
 file sce_sys/icon0.png sce_sys/pic1.png || true
 for m in libc.prx libSceFios2.prx; do
@@ -127,14 +123,13 @@ run_make() {
   return "$rc"
 }
 if [ "$SQLITE_OK" != "1" ]; then
-  echo "::error::SQLite amalgamation unavailable; refusing to publish a PKG without app.db support."
+  echo "::error::SQLite could not be downloaded; AS5 needs it for its own library database."
   exit 2
 fi
 if ! run_make /tmp/make-sqlite.log USE_SQLITE=1; then
-  echo "::error::SQLite-enabled AS5 build failed; refusing to fall back to a package without app.db support."
+  echo "::error::The AS5 build failed."
   exit 2
 fi
-echo "Built WITH app.db (SQLite) support"
 echo "::endgroup::"
 
 mkdir -p out

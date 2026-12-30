@@ -1,16 +1,16 @@
 // AS5 "My games": games a user adds by hand to their own AS5 library.
 // Cover grid with search, filter and sort; game details; Add / Edit with
-// checks; delete with confirmation; custom and RAWG artwork; installation
-// status from the existing game scan (user_library.h). Play only starts a
-// title the scan verified, through AS5's normal launch path (launchTitle).
+// checks; delete with confirmation; custom artwork; installation status from
+// the installed-title scan (user_library.h). Play only starts a title the scan
+// verified, through AS5's normal launch path (launchTitle).
 // Drawn inside the Home screen with the same panels, buttons, fonts and
 // backdrops as the rest of AS5.
 #include "games_ui.h"
 #include "app.h"
+#include "ui.h"
 #include "audio.h"
 #include "input.h"
 #include "user_library.h"
-#include "rawg.h"
 #include "stb_image.h"
 #include <stdio.h>
 #include <ctype.h>
@@ -20,7 +20,7 @@
 
 namespace as5 {
 
-enum { V_GRID, V_DETAILS, V_FORM, V_RAWG };
+enum { V_GRID, V_DETAILS, V_FORM };
 enum {
     MG_ADD = 10, MG_FIND = 11, MG_SORT = 12, MG_FILTER = 13,
     MG_PLAY = 30, MG_EDIT = 31, MG_ART = 32, MG_CHECK = 33, MG_DELETE = 34,
@@ -45,18 +45,11 @@ static int s_region = 0;
 static std::string s_coverName, s_bgName;   // file names inside /data/AS5/artwork
 static float s_formScroll = 0.0f;
 
-// RAWG search
-static std::vector<rawg::SearchHit> s_hits;
-static int s_rawgWait = rawg::NONE;
-static std::string s_rawgState;
-static float s_rawgScroll = 0.0f;
-
 static const char* SORT_NAMES[3] = { "A to Z", "Recently added", "Recently played" };
 static const char* FILTER_NAMES[4] = { "All games", "Installed", "Not verified", "Not installed" };
 
 static void openDetails(const std::string& titleId);
 static void openForm(const lib::Game* g);
-static void startRawgSearch();
 static void submitForm();
 
 // ------------------------------------------------------------------ artwork cache
@@ -81,7 +74,7 @@ static bool fileSize(const std::string& abs, unsigned long long& size) {
 static bool checkImageFile(const std::string& rel, std::string& why) {
     std::string abs = mylib::absPath(rel);
     unsigned long long size = 0;
-    if (!fileSize(abs, size)) { why = "There is no file " + abs + ". Copy the image there first (for example over FTP)."; return false; }
+    if (!fileSize(abs, size)) { why = "There is no file " + abs + ". Copy the image there first."; return false; }
     if (size == 0 || size > MAX_ART_BYTES) { why = "That file is empty or larger than 8 MB."; return false; }
     int iw = 0, ih = 0, ic = 0;
     if (!stbi_info(abs.c_str(), &iw, &ih, &ic)) { why = "AS5 can't read " + abs + ". Use a PNG or JPEG image."; return false; }
@@ -117,19 +110,8 @@ static const Image* art(const std::string& rel, int w, int h, bool* failed) {
     return &slot.img;
 }
 
-// The custom cover when it is usable, else the RAWG cover, else nothing.
-static const Image* coverImage(const lib::Game& g, int w, int h) {
-    bool failed = false;
-    if (!g.coverFile.empty()) {
-        const Image* im = art(g.coverFile, w, h, &failed);
-        if (im || !failed) return im;
-    }
-    if (!g.rawgCover.empty()) return art(g.rawgCover, w, h, &failed);
-    return nullptr;
-}
-
 static void drawCover(const lib::Game& g, float x, float y, float w, float h, int a) {
-    const Image* im = coverImage(g, (int)w, (int)h);
+    const Image* im = art(g.coverFile, (int)w, (int)h, nullptr);
     if (im) { gfx::drawImage(A.cv, *im, x, y, w, h, 18, a); return; }
     gfx::fillRoundRect(A.cv, x, y, w, h, 18, mkRGB(30, 32, 40), a * 235 / 255);
     gfx::strokeRoundRect(A.cv, x, y, w, h, 18, 1.5f, ui::WHITE, a * 30 / 255);
@@ -144,14 +126,18 @@ static void drawCover(const lib::Game& g, float x, float y, float w, float h, in
     if (!g.titleId.empty()) ui::textC(A.reg, 22, x + w * 0.5f, y + h - 44, g.titleId, ui::MUTED, a);
 }
 
-// Backdrop for the details page: custom background, RAWG background, then the covers.
+// Backdrop for the details page: custom background, console art, then the cover.
 static void requestGameBackground(const lib::Game& g) {
-    const std::string* opts[4] = { &g.backgroundFile, &g.rawgBackground, &g.coverFile, &g.rawgCover };
-    for (int i = 0; i < 4; i++) {
-        if (opts[i]->empty()) continue;
-        bool failed = false;
-        if (art(*opts[i], 96, 54, &failed)) { requestBackground(mylib::absPath(*opts[i])); return; }
+    bool failed = false;
+    if (!g.backgroundFile.empty()) {
+        if (art(g.backgroundFile, 96, 54, &failed)) { requestBackground(mylib::absPath(g.backgroundFile)); return; }
         if (!failed) return;   // still checking this one
+    }
+    AppEntry* e = mylib::installedEntry(g.titleId);
+    if (e && !e->bgPath.empty()) { requestBackground(bgKeyFor(e)); return; }
+    if (!g.coverFile.empty()) {
+        if (art(g.coverFile, 96, 54, &failed)) { requestBackground(mylib::absPath(g.coverFile)); return; }
+        if (!failed) return;
     }
     requestBackground(bgKeyFor(nullptr));
 }
@@ -170,6 +156,9 @@ static std::string clip(const std::string& s, size_t n) {
 }
 
 static std::string orNotSet(const std::string& s) { return s.empty() ? std::string("Not set") : s; }
+
+// "artwork/cover.png" <-> "cover.png"
+static std::string artName(const std::string& rel) { return rel.compare(0, 8, "artwork/") == 0 ? rel.substr(8) : std::string(); }
 
 static uint32_t statusColor(int st) {
     switch (st) {
@@ -280,8 +269,7 @@ static void playGame(const lib::Game& g) {
 static void askArtFile(const std::string& id, bool cover) {
     lib::Game* g = mylib::current().find(id);
     if (!g) return;
-    std::string cur = cover ? g->coverFile : g->backgroundFile;
-    if (cur.compare(0, 8, "artwork/") == 0) cur = cur.substr(8);
+    std::string cur = artName(cover ? g->coverFile : g->backgroundFile);
     oskOpen(cover ? "Cover: file name in /data/AS5/artwork" : "Background: file name in /data/AS5/artwork", cur, 60,
             [id, cover](bool ok, const std::string& s) {
         if (!ok) return;
@@ -300,7 +288,7 @@ static void askArtFile(const std::string& id, bool cover) {
     });
 }
 
-static void restoreArt(const std::string& id, bool hasRawg) {
+static void removeArt(const std::string& id) {
     lib::Game* t = mylib::current().find(id);
     if (!t) return;
     lib::Game before = *t;
@@ -309,26 +297,21 @@ static void restoreArt(const std::string& id, bool hasRawg) {
     t->edited = wallTime();
     artReset();
     if (!persist()) { if (lib::Game* u = mylib::current().find(id)) *u = before; return; }
-    showToast(hasRawg ? "Original RAWG artwork restored" : "Custom artwork removed");
+    showToast("Custom artwork removed");
 }
 
 static void artworkMenu(const lib::Game& g) {
     std::string id = g.titleId;
     bool custom = !g.coverFile.empty() || !g.backgroundFile.empty();
-    bool hasRawg = !g.rawgCover.empty() || !g.rawgBackground.empty();
-    auto now = [](const std::string& c, const std::string& r) {
-        if (!c.empty()) return "custom (" + (c.size() > 8 ? c.substr(8) : c) + ")";
-        return r.empty() ? std::string("placeholder") : std::string("RAWG");
-    };
-    std::string msg = "Cover: " + now(g.coverFile, g.rawgCover) + "\nBackground: " + now(g.backgroundFile, g.rawgBackground) +
-                      "\nCustom images: copy a PNG or JPEG into /data/AS5/artwork/ (for example over FTP), then enter its file name. "
-                      "There is no file picker on the console. A custom image never replaces the RAWG original.";
+    auto now = [](const std::string& c) { return c.empty() ? std::string("from the console") : artName(c); };
+    std::string msg = "Cover: " + now(g.coverFile) + "\nBackground: " + now(g.backgroundFile) +
+                      "\nTo use your own picture, copy a PNG or JPEG into /data/AS5/artwork/ and enter its file name.";
     std::vector<std::string> b = { "Custom cover", "Custom background" };
-    if (custom) b.push_back(hasRawg ? "Restore RAWG art" : "Remove custom art");
-    dialogOpen("Artwork", msg, b, [id, custom, hasRawg](int i) {
+    if (custom) b.push_back("Remove custom art");
+    dialogOpen("Artwork", msg, b, [id, custom](int i) {
         if (i == 0) askArtFile(id, true);
         else if (i == 1) askArtFile(id, false);
-        else if (i == 2 && custom) restoreArt(id, hasRawg);
+        else if (i == 2 && custom) removeArt(id);
     });
 }
 
@@ -431,6 +414,8 @@ static void gridView(bool in) {
             if (!s_query.empty()) { s_query.clear(); s_focus.set(MG_GRID); }
             else { gamesUiClose(); return; }
         }
+        list = visibleGames();   // the search, filter or order may have changed
+        n = (int)list.size();
     }
     int f = s_focus.id();
     requestBackground(bgKeyFor(nullptr));
@@ -556,7 +541,6 @@ static void detailsView(bool in) {
         { "Developer", orNotSet(g.developer) },
         { "Publisher", orNotSet(g.publisher) },
         { "Genres", orNotSet(g.genres) },
-        { "RAWG", g.rawgId ? "Linked: " + g.rawgName : std::string("Not linked") },
     };
     float colW = (wmax - 40) / 2;
     for (size_t i = 0; i < kv.size(); i++) {
@@ -566,7 +550,7 @@ static void detailsView(bool in) {
     }
     y += 3 * 76 + 14;
 
-    std::string desc = g.description.empty() ? std::string("No description yet. Add one with Edit, or link the game to RAWG.") : clip(g.description, 1500);
+    std::string desc = g.description.empty() ? std::string("No description yet. Add one with Edit.") : clip(g.description, 1500);
     for (auto& ch : desc) if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
     std::vector<std::string> dl = ui::wrap(A.reg, 26, desc, wmax);
     int maxLines = (int)((860.0f - y) / 36.0f);
@@ -600,8 +584,8 @@ static void openForm(const lib::Game* g) {
     s_draft = g ? *g : lib::Game();
     s_editId = g ? g->titleId : std::string();
     s_region = s_draft.region;
-    s_coverName = s_draft.coverFile.compare(0, 8, "artwork/") == 0 ? s_draft.coverFile.substr(8) : std::string();
-    s_bgName = s_draft.backgroundFile.compare(0, 8, "artwork/") == 0 ? s_draft.backgroundFile.substr(8) : std::string();
+    s_coverName = artName(s_draft.coverFile);
+    s_bgName = artName(s_draft.backgroundFile);
     s_formScroll = 0.0f;
     s_view = V_FORM;
     s_focus.forget(GR_ROWS);
@@ -630,7 +614,7 @@ static std::vector<ui::Row> formRows() {
     std::vector<ui::Row> rows;
     rows.push_back(fieldRow("Game name", &s_draft.name, 128, true, ""));
     rows.push_back(fieldRow("PS4 title ID", &s_draft.titleId, 12, true,
-        "4 letters and 5 digits, like CUSA12345 (shown in the console's game information). RAWG has no title IDs, so you always enter it."));
+        "4 letters and 5 digits, like CUSA12345 (shown in the console's game information)."));
     rows.push_back(fieldRow("Installed version", &s_draft.version, 8, true,
         "The version installed on your console, like 01.00 or 1.05. Kept as you type it; the version the console reports is shown separately."));
     ui::Row reg;
@@ -642,17 +626,11 @@ static std::vector<ui::Row> formRows() {
     rows.push_back(fieldRow("Description", &s_draft.description, 240, false, ""));
     rows.push_back(fieldRow("Developer", &s_draft.developer, 64, false, ""));
     rows.push_back(fieldRow("Publisher", &s_draft.publisher, 64, false, ""));
+    rows.push_back(fieldRow("Genres", &s_draft.genres, 64, false, ""));
     rows.push_back(fieldRow("Release date", &s_draft.releaseDate, 10, false, "YYYY, YYYY-MM or YYYY-MM-DD."));
     rows.push_back(fieldRow("Custom cover file", &s_coverName, 60, false,
-        "A PNG or JPEG you copied into /data/AS5/artwork/ (for example over FTP). Enter only the file name. The console has no file picker for AS5."));
+        "A PNG or JPEG you copied into /data/AS5/artwork/. Enter only the file name."));
     rows.push_back(fieldRow("Custom background file", &s_bgName, 60, false, "Also a file name in /data/AS5/artwork/."));
-    ui::Row rw;
-    rw.kind = ui::ROW_ACTION;
-    rw.label = "Fill in from RAWG";
-    rw.value = s_draft.rawgId ? "Linked: " + clip(s_draft.rawgName, 30) : std::string(rawg::hasKey() ? "" : "No key");
-    rw.note = "Optional. Fills empty fields and artwork from the RAWG database. Never fills the title ID, version or region.";
-    rw.action = [] { startRawgSearch(); };
-    rows.push_back(rw);
     ui::Row sv;
     sv.kind = ui::ROW_ACTION;
     sv.label = s_editing ? "Save changes" : "Add to library";
@@ -669,9 +647,9 @@ static std::vector<ui::Row> formRows() {
 static bool artFromName(const std::string& name, const std::string& original, std::string& out, std::string& err) {
     out.clear();
     if (name.empty()) return true;
-    if (!lib::validArtworkName(name, err)) return false;
     out = "artwork/" + name;
     if (out == original) return true;   // unchanged: keep it even if the file is gone
+    if (!lib::validArtworkName(name, err)) return false;
     return checkImageFile(out, err);
 }
 
@@ -717,6 +695,7 @@ static void submitForm() {
     if (g.description.size() > 4000) g.description = g.description.substr(0, 4000);
     g.developer = lib::cleanText(g.developer, 200);
     g.publisher = lib::cleanText(g.publisher, 200);
+    g.genres = lib::cleanText(g.genres, 200);
     g.releaseDate = lib::cleanText(g.releaseDate, 10);
     if (!lib::validReleaseDate(g.releaseDate, err)) { formError(err); return; }
     lib::Library& L = mylib::current();
@@ -784,7 +763,8 @@ static void formView(bool in) {
     header(s_editing ? "Edit game" : "Add game", libraryOwner());
     lib::Game pv = s_draft;
     std::string err;
-    pv.coverFile = (!s_coverName.empty() && lib::validArtworkName(s_coverName, err)) ? "artwork/" + s_coverName : std::string();
+    if (artName(s_draft.coverFile) != s_coverName)
+        pv.coverFile = lib::validArtworkName(s_coverName, err) ? "artwork/" + s_coverName : std::string();
     float px = ui::mx(), py = 170;
     drawCover(pv, px, py, 360, 450, 255);
     ui::text(A.bold, 30, px, py + 472, ui::fit(A.bold, 30, pv.name.empty() ? std::string("New game") : pv.name, 360), ui::WHITE, 255);
@@ -797,120 +777,10 @@ static void formView(bool in) {
     ui::hintsRight({ { input::confirmName(), "Select" }, { input::backName(), "Cancel" } }, 255);
 }
 
-// ------------------------------------------------------------------ RAWG search
-static void startRawgSearch() {
-    if (!rawg::hasKey()) {
-        dialogOpen("RAWG is not set up", "Add your RAWG API key in Settings > Network to search RAWG. My games works fully without it.", { "OK" }, nullptr);
-        return;
-    }
-    oskOpen("Search RAWG (PS4 games)", lib::cleanText(s_draft.name, 64), 64, [](bool ok, const std::string& q) {
-        if (!ok) return;
-        std::string err;
-        if (!rawg::startSearch(q, err)) { audio::play(audio::SFX_ERROR); dialogOpen("RAWG", err, { "OK" }, nullptr); return; }
-        s_hits.clear();
-        s_rawgWait = rawg::SEARCH;
-        s_rawgState.clear();
-        s_rawgScroll = 0.0f;
-        s_view = V_RAWG;
-        s_focus.forget(GR_ROWS);
-        s_focus.set(MG_ROW);
-    });
-}
-
-// Fills only the fields that are still empty, and links the RAWG artwork.
-// The title ID, version and region are never touched.
-static void applyRawg(const rawg::Result& r) {
-    const rawg::Details& d = r.details;
-    int filled = 0;
-    auto fill = [&filled](std::string& dst, const std::string& v) {
-        if (dst.empty() && !v.empty()) { dst = v; filled++; }
-    };
-    fill(s_draft.name, d.name);
-    fill(s_draft.description, d.description);
-    fill(s_draft.developer, d.developers);
-    fill(s_draft.publisher, d.publishers);
-    fill(s_draft.releaseDate, d.released);
-    fill(s_draft.genres, d.genres);
-    s_draft.rawgId = d.id;
-    s_draft.rawgName = d.name;
-    if (!r.coverRel.empty()) s_draft.rawgCover = r.coverRel;
-    if (!r.backgroundRel.empty()) s_draft.rawgBackground = r.backgroundRel;
-    artReset();
-    std::string msg = "Filled " + std::to_string(filled) + " empty fields from RAWG; fields you had typed were kept. "
-                      "The title ID, version and region are always yours to enter. Choose " +
-                      std::string(s_editing ? "Save changes" : "Add to library") + " to keep this.";
-    if (!r.artNote.empty()) msg += "\n" + r.artNote;
-    dialogOpen("Linked to " + d.name, msg, { "OK" }, nullptr);
-}
-
-static void rawgView(bool in) {
-    rawg::Result r;
-    if (s_rawgWait == rawg::SEARCH && rawg::takeResult(rawg::SEARCH, r)) {
-        s_rawgWait = rawg::NONE;
-        if (!r.ok) { s_rawgState = r.error; audio::play(audio::SFX_ERROR); }
-        else {
-            s_hits = r.hits;
-            s_rawgState = s_hits.empty() ? std::string("RAWG has no PS4 game with that name. Press Back and try a shorter name.")
-                                         : std::string("Choose your game. Your title ID stays exactly as you typed it.") + (r.fromCache ? " (saved results)" : "");
-        }
-        s_focus.set(MG_ROW);
-    } else if (s_rawgWait == rawg::DETAILS && rawg::takeResult(rawg::DETAILS, r)) {
-        s_rawgWait = rawg::NONE;
-        if (!r.ok) { s_rawgState = r.error; audio::play(audio::SFX_ERROR); }
-        else { s_view = V_FORM; applyRawg(r); return; }
-    }
-    std::vector<ui::Row> rows;
-    for (size_t i = 0; i < s_hits.size(); i++) {
-        ui::Row h;
-        h.kind = ui::ROW_ACTION;
-        h.label = clip(s_hits[i].name, 60);
-        h.value = s_hits[i].released.size() >= 4 ? s_hits[i].released.substr(0, 4) : std::string();
-        long long rid = s_hits[i].id;
-        h.action = [rid] {
-            std::string err;
-            if (!rawg::startDetails(rid, err)) { audio::play(audio::SFX_ERROR); dialogOpen("RAWG", err, { "OK" }, nullptr); return; }
-            s_rawgWait = rawg::DETAILS;
-        };
-        rows.push_back(h);
-    }
-    if (in) {
-        bool handled = s_rawgWait == rawg::NONE && ui::rowsHandle(rows, s_focus, MG_ROW);
-        if (!handled) {
-            bool moved = false;
-            if (input::pressed(input::UP)) moved = s_focus.move(0, -1);
-            if (input::pressed(input::DOWN)) moved = s_focus.move(0, 1);
-            if (moved) audio::play(audio::SFX_MOVE);
-            if (input::pressed(input::BACK)) {
-                audio::play(audio::SFX_BACK);
-                s_rawgWait = rawg::NONE;   // a late answer is ignored
-                s_view = V_FORM;
-                return;
-            }
-        }
-    }
-    requestBackground(bgKeyFor(nullptr));
-    drawBackground();
-    ui::dim(170);
-    s_focus.begin();
-    header("Find on RAWG", "PS4 games. Data and images from RAWG.io");
-    std::string state = s_rawgWait == rawg::SEARCH ? std::string("Searching RAWG...")
-                      : s_rawgWait == rawg::DETAILS ? std::string("Loading details and artwork from RAWG...") : s_rawgState;
-    float y = 160;
-    std::vector<std::string> sl = ui::wrap(A.reg, 28, state, W - 2 * ui::mx());
-    for (size_t i = 0; i < sl.size() && i < 3; i++) { ui::text(A.reg, 28, ui::mx(), y, sl[i], ui::SUBTLE, 255); y += 40; }
-    if (s_rawgWait != rawg::NONE) ui::skeleton(ui::mx(), y + 10, 600, 14, 7, A.now);
-    float rx = ui::mx(), rw = 1200, top = 300, bottom = H - 120;
-    scrollRows(rows, s_rawgScroll, rw, top, bottom);
-    if (!rows.empty()) ui::rowsDraw(rows, s_focus, MG_ROW, GR_ROWS, rx, top - s_rawgScroll, rw, top - 10, bottom, s_rawgWait == rawg::NONE ? 255 : 120);
-    s_focus.end();
-    ui::hintsRight({ { input::confirmName(), "Choose" }, { input::backName(), "Back" } }, 255);
-}
-
 // ------------------------------------------------------------------ frame
 static void runView(int v, bool in) {
     if (v == V_DETAILS) detailsView(in);
     else if (v == V_FORM) formView(in);
-    else if (v == V_RAWG) rawgView(in);
     else gridView(in);
 }
 
